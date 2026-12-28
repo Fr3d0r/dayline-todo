@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import OpenTodoCredentials
 import OpenTodoFixtures
 import OpenTodoModel
@@ -11,6 +12,7 @@ import Testing
 private final class Device: Sendable {
     private let calendar: Mutex<Calendar>
     private let listeners = Mutex<[AsyncStream<Void>.Continuation]>([])
+    private let afterRead = Mutex<(@Sendable () -> Void)?>(nil)
 
     init(_ calendar: Calendar) { self.calendar = Mutex(calendar) }
 
@@ -20,13 +22,38 @@ private final class Device: Sendable {
                 let (stream, continuation) = AsyncStream.makeStream(of: Void.self)
                 self.listeners.withLock { $0.append(continuation) }
                 return stream
-            }, current: { self.calendar.withLock { $0 } })
+            }, current: { self.read() })
     }
 
     var listenerCount: Int { listeners.withLock { $0.count } }
 
     func travel(to zone: String) {
         calendar.withLock { $0.timeZone = TimeZone(identifier: zone)! }
+        signal()
+    }
+
+    /// Another kind of calendar is chosen in the settings.
+    func use(_ other: Calendar) {
+        calendar.withLock { $0 = other }
+        signal()
+    }
+
+    /// `action` happens once, right after the calendar is read the next time.
+    func afterNextRead(_ action: @escaping @Sendable () -> Void) {
+        afterRead.withLock { $0 = action }
+    }
+
+    private func read() -> Calendar {
+        let calendar = calendar.withLock { $0 }
+        let action = afterRead.withLock { action in
+            defer { action = nil }
+            return action
+        }
+        action?()
+        return calendar
+    }
+
+    private func signal() {
         for listener in listeners.withLock({ $0 }) { listener.yield() }
     }
 }
@@ -35,6 +62,59 @@ private func calendar(_ zone: String, _ identifier: Calendar.Identifier = .grego
     var calendar = Calendar(identifier: identifier)
     calendar.timeZone = TimeZone(identifier: zone)!
     return calendar
+}
+
+/// Reads something once, as a screen does, and is told when it has to read it again.
+private final class Reader: Sendable {
+    private let told = Mutex(false)
+    var wasTold: Bool { told.withLock { $0 } }
+
+    func read<Value>(_ value: () -> Value) -> Value {
+        withObservationTracking(value, onChange: { self.told.withLock { $0 = true } })
+    }
+}
+
+/// A project's screen on iPhone, in Berlin. A task opened from it covers it: its model stays, but
+/// observes nothing until the user goes back.
+@MainActor
+private final class CoverableProject {
+    let device = Device(calendar("Europe/Berlin"))
+    let model: ProjectSectionsModel
+    private var run: Task<Void, Never>?
+
+    /// By hand a task at 12:00 in Berlin, then one at 10:00 wherever the device is. By date they
+    /// change places in Berlin, but not in New York.
+    init(sort: ProjectTaskSort) throws {
+        let march11 = CalendarChangeTests.march11
+        let zoned = TaskItem(
+            id: "zoned", title: "Zoned",
+            due: .zoned(march11, hour: 12, timeZone: try #require(TimeZone(identifier: "Europe/Berlin"))),
+            projectID: "p", createdAt: CalendarChangeTests.now, position: 1)
+        let floating = TaskItem(
+            id: "floating", title: "Floating", due: .floating(march11, hour: 10), projectID: "p",
+            createdAt: CalendarChangeTests.now, position: 2)
+        // The repository keeps its zone and sends the same tasks to whoever asks again.
+        let repository = FixtureRepository(
+            projects: [Project(id: "p", name: "Travel")], tasks: [zoned, floating], calendar: calendar("Europe/Berlin"),
+            now: { CalendarChangeTests.now })
+        let lists = TaskLists(repository: repository, now: { CalendarChangeTests.now }, calendars: device.provider)
+        model = lists.projectSectionsModel("p")
+        model.sort = sort
+    }
+
+    var order: [TaskID] { model.tasks.map(\.id) }
+
+    /// The screen appears, for the first time or again. `true` once its model observes the calendar.
+    func show() async -> Bool {
+        let listeners = device.listenerCount
+        run = Task { [model] in await model.run() }
+        return await eventually { device.listenerCount == listeners + 1 && model.hasLoaded }
+    }
+
+    func cover() async {
+        run?.cancel()
+        await run?.value
+    }
 }
 
 /// The screen models and the reminder buttons follow the device's calendar: its time zone
@@ -73,6 +153,123 @@ struct CalendarChangeTests {
         }
         #expect(order("Europe/Berlin") == ["floating", "zoned"])
         #expect(order("America/New_York") == ["zoned", "floating"])
+    }
+
+    @Test("A project's order by date moves with the time zone, although no task changed; the others stay")
+    func projectOrder() async throws {
+        let device = Device(calendar("Europe/Berlin"))
+        let zoned = TaskItem(
+            id: "zoned", title: "Zoned",
+            due: .zoned(Self.march11, hour: 12, timeZone: try #require(TimeZone(identifier: "Europe/Berlin"))),
+            projectID: "p", createdAt: Self.now, position: 1)
+        let floating = TaskItem(
+            id: "floating", title: "Floating", due: .floating(Self.march11, hour: 10), projectID: "p",
+            createdAt: Self.now, position: 2)
+        // The repository keeps its zone: only the model's own signal can change the order.
+        let repository = FixtureRepository(
+            projects: [Project(id: "p", name: "Travel")], tasks: [zoned, floating], calendar: calendar("Europe/Berlin"),
+            now: { Self.now })
+        let lists = TaskLists(repository: repository, now: { Self.now }, calendars: device.provider)
+        let model = lists.projectSectionsModel("p")
+        model.sort = .date
+        let run = Task { await model.run() }
+        defer { run.cancel() }
+        func order() -> [TaskID] { model.outline(in: lists.tree).taskIDs }
+        #expect(await eventually { device.listenerCount == 1 && order() == ["floating", "zoned"] })
+
+        // Whoever shows the kept order is told, without a new list from the repository.
+        let told = Mutex(false)
+        withObservationTracking {
+            _ = order()
+        } onChange: {
+            told.withLock { $0 = true }
+        }
+        var builds = model.layoutBuilds
+        device.travel(to: "America/New_York")
+        #expect(await eventually { told.withLock { $0 } })
+        #expect(order() == ["zoned", "floating"])
+        #expect(model.sections[0].tasks.map(\.id) == order() && model.tasks.map(\.id) == order())
+        #expect(model.layoutBuilds == builds + 1)
+
+        // Another kind of calendar in the same zone, and another zone while sorted by hand or by
+        // priority, sort nothing again.
+        builds = model.layoutBuilds
+        device.use(calendar("America/New_York", .buddhist))
+        #expect(order() == ["zoned", "floating"])
+        #expect(model.layoutBuilds == builds)
+        for sort in [ProjectTaskSort.manual, .priority] {
+            model.sort = sort
+            #expect(order() == ["zoned", "floating"])
+            builds = model.layoutBuilds
+            device.travel(to: "Europe/Berlin")
+            #expect(order() == ["zoned", "floating"])
+            #expect(model.layoutBuilds == builds)
+        }
+        // Back by date, in the zone of now and not in the one it was sorted in last.
+        model.sort = .date
+        #expect(order() == ["floating", "zoned"])
+    }
+
+    @Test(
+        "Back from a task, a project by date is in the time zone of now, although no task changed",
+        arguments: [false, true])
+    func projectOrderAfterReturn(readMeanwhile: Bool) async throws {
+        let project = try CoverableProject(sort: .date)
+        let screen = Reader()
+        #expect(await project.show())
+        #expect(screen.read { project.order } == ["floating", "zoned"])
+        let groups = project.model.groups
+
+        await project.cover()
+        project.device.travel(to: "America/New_York")
+        // Someone else who reads the new order has not told the screen.
+        if readMeanwhile { #expect(project.order == ["zoned", "floating"]) }
+        #expect(!screen.wasTold)
+
+        // Nobody reads the order until the screen is told: a read alone sorts in the new zone.
+        #expect(await project.show())
+        #expect(await eventually { screen.wasTold })
+        #expect(project.order == ["zoned", "floating"])
+        #expect(project.model.groups == groups)
+        await project.cover()
+    }
+
+    @Test("A time zone that changes just as the project comes back is not missed")
+    func projectOrderDuringReturn() async throws {
+        let project = try CoverableProject(sort: .date)
+        let screen = Reader()
+        #expect(await project.show())
+        #expect(screen.read { project.order } == ["floating", "zoned"])
+        await project.cover()
+        // The model compares the zones as it starts again. This change comes right after that.
+        let device = project.device
+        device.afterNextRead { device.travel(to: "America/New_York") }
+        #expect(await project.show())
+        #expect(await eventually { screen.wasTold })
+        #expect(project.order == ["zoned", "floating"])
+        await project.cover()
+    }
+
+    @Test(
+        "Back from a task in the same time zone, or sorted by hand or by priority, a project tells no one",
+        arguments: [
+            (ProjectTaskSort.date, "Europe/Berlin"), (.manual, "America/New_York"), (.priority, "America/New_York"),
+        ])
+    func projectOrderKeptAfterReturn(_ sort: ProjectTaskSort, zone: String) async throws {
+        let project = try CoverableProject(sort: sort)
+        let screen = Reader()
+        #expect(await project.show())
+        _ = screen.read { project.order }
+        let builds = project.model.layoutBuilds
+        await project.cover()
+        project.device.travel(to: zone)
+        #expect(await project.show())
+        #expect(await staysTrue { !screen.wasTold && project.model.layoutBuilds == builds })
+        // The screen still listens: the next change that concerns it does tell it.
+        project.model.sort = .date
+        project.device.travel(to: "America/New_York")
+        #expect(await eventually { screen.wasTold })
+        await project.cover()
     }
 
     @Test("Tomorrow Morning is 09:00 where the device is when the button is used")
