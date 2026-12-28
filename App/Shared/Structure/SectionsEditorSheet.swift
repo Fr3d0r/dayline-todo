@@ -10,14 +10,19 @@ import SwiftUI
 /// An end-to-end encrypted name (issue #32) is a lock and "Encrypted section"; its Rename
 /// says why it can't be renamed here instead of opening a field. It is still moved and
 /// deleted as before.
+///
+/// A name typed here is for the project as it was when the user began. When a server restore has given
+/// the project's ID to another owner's since, it isn't written there (issue #81).
 struct SectionsEditorSheet: View {
     let project: Project
     let structure: StructureModel
 
     @State private var model: ProjectSectionListModel
-    @State private var newName = ""
+    @State private var newSection = NewSectionInput()
     @State private var renaming: ProjectSection?
     @State private var renameText = ""
+    /// The project when Rename opened its field.
+    @State private var renamingIn: ShownProject?
     @State private var encryptedRename: StructureNameKind?
     @State private var deletion: StructureDeletion?
     @State private var failure: StructureFailure?
@@ -48,7 +53,7 @@ struct SectionsEditorSheet: View {
 
                 Section {
                     HStack {
-                        TextField(text: $newName, prompt: Text("New Section", tableName: "Structure").foregroundColor(.readablePrompt)) {
+                        TextField(text: newName, prompt: Text("New Section", tableName: "Structure").foregroundColor(.readablePrompt)) {
                             Text("New Section", tableName: "Structure")
                         }
                         .focused($isNewNameFocused)
@@ -65,7 +70,7 @@ struct SectionsEditorSheet: View {
                         .buttonStyle(.borderless)
                         // A symbol only: the pointer's tooltip names it (audit F-20).
                         .help(Text("Add Section", tableName: "Structure"))
-                        .disabled(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(newSection.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         .accessibilityIdentifier("sections-add")
                     }
                 }
@@ -117,6 +122,8 @@ struct SectionsEditorSheet: View {
     /// At the accessibility text sizes the buttons go below the name, so the name has the
     /// row's whole width and a short name isn't hyphenated ("Meet-ings" beside the buttons).
     private func row(_ section: ProjectSection) -> some View {
+        // As the row shows it: its actions are about this one (issue #81).
+        let shown = structure.shown(section.projectID)
         let layout =
             dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 12))
@@ -124,17 +131,17 @@ struct SectionsEditorSheet: View {
             Text(sectionName: section.name)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
-            rowButtons(section)
+            rowButtons(section, shown)
         }
         .accessibilityElement(children: .combine)
         .accessibilityActions {
             Button {
-                Task { failure = await structure.moveSection(section, .up) }
+                Task { failure = await structure.moveSection(section, .up, as: shown) }
             } label: {
                 Text("Move Up", tableName: "Structure")
             }
             Button {
-                Task { failure = await structure.moveSection(section, .down) }
+                Task { failure = await structure.moveSection(section, .down, as: shown) }
             } label: {
                 Text("Move Down", tableName: "Structure")
             }
@@ -143,11 +150,12 @@ struct SectionsEditorSheet: View {
     }
 
     /// Rename and Delete.
-    private func rowButtons(_ section: ProjectSection) -> some View {
+    private func rowButtons(_ section: ProjectSection, _ shown: ShownProject) -> some View {
         HStack(spacing: 12) {
             Button {
                 if structure.canRename(section) {
                     renameText = section.name
+                    renamingIn = structure.shown(section.projectID)
                     renaming = section
                 } else {
                     encryptedRename = .section
@@ -165,7 +173,7 @@ struct SectionsEditorSheet: View {
             .help(Text("Rename", tableName: "Structure"))
             .accessibilityIdentifier("sections-rename-\(section.id.rawValue)")
             Button(role: .destructive) {
-                deletion = .section(section)
+                deletion = .section(section, shown)
             } label: {
                 Label {
                     Text("Delete", tableName: "Structure")
@@ -180,14 +188,19 @@ struct SectionsEditorSheet: View {
         }
     }
 
+    private var newName: Binding<String> {
+        Binding(get: { newSection.name }, set: { newSection.enter($0, for: structure.shown(project.id)) })
+    }
+
     private func add() {
-        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let input = newSection
+        let name = input.name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
-        newName = ""
+        newSection = NewSectionInput()
         Task {
-            let refusal = await structure.createSection(in: project.id, name: name)
+            let refusal = await structure.createSection(in: project.id, name: name, enteredFor: input.project)
             // Not shared after all: the name stays to be changed or added later.
-            if refusal == .declined, newName.isEmpty { newName = name }
+            if refusal == .declined, newSection.name.isEmpty { newSection = input }
             failure = refusal
             isNewNameFocused = true
         }
@@ -195,13 +208,15 @@ struct SectionsEditorSheet: View {
 
     private func rename(_ section: ProjectSection) {
         let name = renameText
+        let shown = renamingIn
         renaming = nil
-        Task { failure = await structure.renameSection(section, to: name) }
+        Task { failure = await structure.renameSection(section, to: name, enteredFor: shown) }
     }
 
     private func move(from source: IndexSet, to destination: Int) {
         guard let from = source.first, destination != from, destination != from + 1 else { return }
         let section = model.sections[from]
-        Task { failure = await structure.moveSection(section, .dropped(from: from, to: destination)) }
+        let shown = structure.shown(section.projectID)
+        Task { failure = await structure.moveSection(section, .dropped(from: from, to: destination), as: shown) }
     }
 }

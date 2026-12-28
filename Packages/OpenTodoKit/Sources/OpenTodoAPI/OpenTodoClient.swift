@@ -331,8 +331,11 @@ public final class OpenTodoClient: Sendable {
             })
     }
 
-    /// `POST /api/v1/sync`: one exchange. Safe to retry because the server deduplicates
-    /// ops by their client-generated IDs (server-contract.md, "Client ids and idempotency").
+    /// `POST /api/v1/sync`: one exchange. Only a request without ops is retried here. The
+    /// server deduplicates ops by their IDs, but after a failure it can be back with another
+    /// `generation`, restored from a backup: changes repeated blindly could end up in the
+    /// wrong account (issue #81). The caller sends them again with a new sync run, which
+    /// checks the server first.
     public func sync(_ request: SyncRequest) async throws -> SyncResponse {
         try await sync(request, validateBodySize: { _ in })
     }
@@ -345,7 +348,7 @@ public final class OpenTodoClient: Sendable {
         try await validateBodySize(body.count)
         return try await send(
             Endpoint(
-                method: .post, path: "/api/v1/sync", body: body, safeToRetry: true,
+                method: .post, path: "/api/v1/sync", body: body, safeToRetry: request.ops.isEmpty,
                 decode: { try Self.json(SyncResponse.self, from: $0) }))
     }
 
@@ -419,7 +422,10 @@ public final class OpenTodoClient: Sendable {
         // blocks this attempt, but allows the next complete answer to settle the check.
         let id = profile.user?.id ?? ""
         let changedUser = !id.isEmpty && account.userID != nil && account.userID != id
-        try account.check.authorize(signIn, matches: profile.encryptionEnabled != true && !changedUser)
+        let isEncrypted = profile.encryptionEnabled == true
+        // Another user's encryption says nothing about this account.
+        try account.check.authorize(
+            signIn, matches: !isEncrypted && !changedUser, reportsEncryption: isEncrypted && !changedUser)
         guard !id.isEmpty, profile.encryptionEnabled == false else { throw AppError.contract() }
         try Task.checkCancellation()
         confirmed = OrdinaryProfile(server: server, userID: id)
@@ -509,7 +515,7 @@ public final class OpenTodoClient: Sendable {
     // MARK: - Coding
 
     /// Decodes a JSON body; anything undecodable is a contract failure.
-    private static func json<T: Decodable>(_ type: T.Type, from response: HTTPResponse) throws -> T {
+    static func json<T: Decodable>(_ type: T.Type, from response: HTTPResponse) throws -> T {
         do {
             return try JSONDecoder().decode(T.self, from: response.body)
         } catch {

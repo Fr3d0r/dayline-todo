@@ -218,7 +218,8 @@ public struct SignedInAccount: Hashable, Sendable, Codable {
     /// - `false`: the server said the account was not encrypted: at the latest sign-in, or
     ///   for an account stored as `nil`, in a later check of the open account
     ///   (``AccountManager/confirmUnencrypted(_:of:)``).
-    /// - `nil`: unknown: stored before this field existed, or the server did not say.
+    /// - `nil`: unknown: stored before this field existed, the server did not say, or 1.0
+    ///   wrote the list since and dropped it (``AccountManager/hasLostEncryption(_:)``).
     ///   Never read as "not encrypted".
     ///
     /// Says what the server reported, not what the local database holds. Optional so
@@ -265,6 +266,10 @@ public struct SignInCredentials: Hashable, Sendable, CustomStringConvertible {
 public struct SignInResult: Hashable, Sendable {
     public var account: SignedInAccount
     public var credentials: SignInCredentials
+    /// When the flow asked the server about ``account``; `nil` when that isn't known. The user may
+    /// finish it much later, and the account can be reported as encrypted meanwhile
+    /// (``AccountManager/recordReportedEncryption(of:keepingStatus:)``).
+    var askedAt: ContinuousClock.Instant?
 
     public init(account: SignedInAccount, credentials: SignInCredentials) {
         self.account = account

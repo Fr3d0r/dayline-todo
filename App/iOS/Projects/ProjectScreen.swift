@@ -34,11 +34,16 @@ struct ProjectScreen: View {
     @State private var editor: StructureEditorRoute?
     @State private var deletion: StructureDeletion?
     @State private var failure: StructureFailure?
-    @State private var editsSections = false
+    /// Sections… of this project, as it was chosen: the sheet and a name typed into it stay while a server
+    /// restore takes the project from the page and gives it back (issue #81).
+    @State private var sectionsProject: Project?
     @State private var newSectionName = ""
     @State private var addsSection = false
     @State private var renaming: ProjectSection?
     @State private var renameText = ""
+    /// The project when New Section or Rename opened its field: after a server restore another owner's
+    /// can have the ID, and the name isn't for that one (issue #81).
+    @State private var namingIn: ShownProject?
     /// A Rename of an encrypted section name: explained, never a field (issue #32).
     @State private var encryptedRename: StructureNameKind?
 
@@ -56,7 +61,9 @@ struct ProjectScreen: View {
         _showsCompleted = AppStorage(wrappedValue: false, key)
     }
 
-    var body: some View {
+    /// The rows, "No open tasks" or "Project not available". Which one it is can change with every sync, and
+    /// what is attached here then starts over.
+    private var page: some View {
         Group {
             if model.isMissing {
                 // Deleted from this window (issue #393): say so and where it can be
@@ -113,13 +120,27 @@ struct ProjectScreen: View {
             }
         }
         .phoneTaskSelection(lists: lists, rows: model.isMissing ? [] : openRows + shownCompleted)
+        .onAppear { lists.undo.feedback.project = model }
+        .task { await model.run() }
+        .onDisappear { quickAdd?.leaveInlineEditor(in: model.projectID) }
+        .task(id: showsCompleted) {
+            // Observed only while shown.
+            if showsCompleted { await completed.run() }
+        }
+    }
+
+    var body: some View {
+        // The stack stays the same view whatever `page` shows. Attached to `page`, an open question or alert
+        // was replaced during a server restore by one that looked the same and whose buttons did nothing:
+        // the user wasn't told that what they had begun before was not saved (issue #81).
+        ZStack {
+            page
+        }
         .sheet(item: $editor) { route in
             StructureEditorSheet(route: route, structure: lists.structure)
         }
-        .sheet(isPresented: $editsSections) {
-            if let project = model.project {
-                SectionsEditorSheet(project: project, lists: lists)
-            }
+        .sheet(item: $sectionsProject) { project in
+            SectionsEditorSheet(project: project, lists: lists)
         }
         .alert(Text("New Section", tableName: "Structure"), isPresented: $addsSection) {
             TextField(text: $newSectionName) {
@@ -132,8 +153,11 @@ struct ProjectScreen: View {
             }
             Button {
                 let name = newSectionName
+                let shown = namingIn
                 newSectionName = ""
-                Task { failure = await lists.structure.createSection(in: model.projectID, name: name) }
+                Task {
+                    failure = await lists.structure.createSection(in: model.projectID, name: name, enteredFor: shown)
+                }
             } label: {
                 Text("Add", tableName: "Structure")
             }
@@ -153,8 +177,9 @@ struct ProjectScreen: View {
             }
             Button {
                 let name = renameText
+                let shown = namingIn
                 renaming = nil
-                Task { failure = await lists.structure.renameSection(section, to: name) }
+                Task { failure = await lists.structure.renameSection(section, to: name, enteredFor: shown) }
             } label: {
                 Text("Rename", tableName: "Structure")
             }
@@ -163,20 +188,13 @@ struct ProjectScreen: View {
         .structureDeletion($deletion, structure: lists.structure) { deleted in
             // The project was deleted from its own screen (issue #393): back to the list
             // it was opened from, where the Undo is on offer.
-            if case let .project(project) = deleted, project.id == model.projectID, isPresented { dismiss() }
+            if case let .project(project, _) = deleted, project.id == model.projectID, isPresented { dismiss() }
         }
         .structureFailureAlert($failure)
         // The iPad's menu bar commands are dimmed under the editors (audit E-1).
         .coversWindow(
-            while: editor != nil || editsSections || addsSection || renaming != nil || deletion != nil
+            while: editor != nil || sectionsProject != nil || addsSection || renaming != nil || deletion != nil
                 || failure != nil || encryptedRename != nil)
-        .onAppear { lists.undo.feedback.project = model }
-        .task { await model.run() }
-        .onDisappear { quickAdd?.leaveInlineEditor(in: model.projectID) }
-        .task(id: showsCompleted) {
-            // Observed only while shown.
-            if showsCompleted { await completed.run() }
-        }
     }
 
     // MARK: - Drag and drop (issue #336)
@@ -237,11 +255,12 @@ struct ProjectScreen: View {
                     parentName: lists.projects.name(for: item.project.parentID),
                     indent: CGFloat(min(item.depth, 4)) * indent)
                     .contextMenu {
+                        let shown = lists.structure.shown(item.project.id)
                         StructureProjectMenu(
-                            project: item.project, rights: lists.structure.rights(of: item.project.id),
+                            project: item.project, shown: shown, rights: lists.structure.rights(of: item.project.id),
                             editor: $editor, deletion: $deletion
                         ) { step in
-                            Task { failure = await lists.structure.moveProject(item.project, step) }
+                            Task { failure = await lists.structure.moveProject(item.project, step, as: shown) }
                         }
                     }
             }
@@ -320,6 +339,7 @@ struct ProjectScreen: View {
                     // Rename, Move Up, Move Down and Delete on a long press (issue #389).
                     .sectionHeadingMenu(
                         isEnabled: item.section != nil && rights.canEditSections,
+                        of: lists.projects.shown(model.projectID),
                         toggle: { model.toggle(item, quickAdd: quickAdd) }
                     ) {
                         if let section = item.section {
@@ -393,9 +413,12 @@ struct ProjectScreen: View {
     /// name says why it isn't possible here instead of opening a field (issue #32).
     @ViewBuilder
     private func sectionMenu(_ section: ProjectSection) -> some View {
+        // As the menu shows it: what it offers is about this one (issue #81).
+        let shown = lists.structure.shown(section.projectID)
         Button {
             if lists.structure.canRename(section) {
                 renameText = section.name
+                namingIn = lists.structure.shown(section.projectID)
                 renaming = section
             } else {
                 encryptedRename = .section
@@ -408,7 +431,7 @@ struct ProjectScreen: View {
             }
         }
         Button {
-            Task { failure = await lists.structure.moveSection(section, .up) }
+            Task { failure = await lists.structure.moveSection(section, .up, as: shown) }
         } label: {
             Label {
                 Text("Move Up", tableName: "Structure")
@@ -417,7 +440,7 @@ struct ProjectScreen: View {
             }
         }
         Button {
-            Task { failure = await lists.structure.moveSection(section, .down) }
+            Task { failure = await lists.structure.moveSection(section, .down, as: shown) }
         } label: {
             Label {
                 Text("Move Down", tableName: "Structure")
@@ -427,7 +450,7 @@ struct ProjectScreen: View {
         }
         Divider()
         Button(role: .destructive) {
-            deletion = .section(section)
+            deletion = .section(section, shown)
         } label: {
             Label {
                 Text("Delete…", tableName: "Structure")
@@ -441,6 +464,7 @@ struct ProjectScreen: View {
     @ViewBuilder
     private var manageItems: some View {
         if let project = model.project {
+            let shown = lists.structure.shown(project.id)
             if rights.canEditProject {
                 Button {
                     editor = .editProject(project)
@@ -455,6 +479,9 @@ struct ProjectScreen: View {
             }
             if rights.canEditSections {
                 Button {
+                    // A name that was typed for an earlier project is never offered for this one.
+                    newSectionName = ""
+                    namingIn = lists.structure.shown(model.projectID)
                     addsSection = true
                 } label: {
                     Label {
@@ -465,7 +492,7 @@ struct ProjectScreen: View {
                 }
                 .accessibilityIdentifier("project-new-section")
                 Button {
-                    editsSections = true
+                    sectionsProject = project
                 } label: {
                     Label {
                         Text("Sections…", tableName: "Structure")
@@ -489,7 +516,7 @@ struct ProjectScreen: View {
             if rights.canArchiveProject {
                 Divider()
                 Button {
-                    deletion = .archive(project)
+                    deletion = .archive(project, shown)
                 } label: {
                     Label {
                         Text("Archive…", tableName: "Structure")
@@ -499,11 +526,12 @@ struct ProjectScreen: View {
                 }
                 .accessibilityIdentifier("structure-archive-project")
             } else if lists.structure.canRestore(project.id) {
-                StructureArchivedProjectMenu(project: project, structure: lists.structure, failure: $failure)
+                StructureArchivedProjectMenu(
+                    project: project, shown: shown, structure: lists.structure, failure: $failure)
             }
             if rights.canDeleteProject {
                 Button(role: .destructive) {
-                    deletion = .project(project)
+                    deletion = .project(project, shown)
                 } label: {
                     Label {
                         Text("Delete…", tableName: "Structure")
@@ -551,6 +579,8 @@ struct ProjectScreen: View {
             }
         }
         .accessibilityIdentifier("project-more-menu")
+        // An open menu never becomes the next owner's (``TaskDetailBreadcrumbMenu``, issue #81).
+        .id(lists.projects.shown(model.projectID))
     }
 
     private func title(of sort: ProjectTaskSort) -> Text {
@@ -571,15 +601,20 @@ extension View {
     /// with the same tap action as the button underneath. The menu opens on a long
     /// press, like a context menu. The overlay is hidden from VoiceOver, where the
     /// heading stays one header element that offers the same items as its actions.
+    ///
+    /// `project` is the section's as the window shows it. With another one it is another menu, so an open
+    /// one never becomes the next owner's after a server restore (``TaskDetailBreadcrumbMenu``, issue #81).
     func sectionHeadingMenu<Items: View>(
-        isEnabled: Bool, toggle: @escaping () -> Void, @ViewBuilder items: @escaping () -> Items
+        isEnabled: Bool, of project: ShownProject?, toggle: @escaping () -> Void,
+        @ViewBuilder items: @escaping () -> Items
     ) -> some View {
-        modifier(SectionHeadingMenu(isEnabled: isEnabled, toggle: toggle, items: items))
+        modifier(SectionHeadingMenu(isEnabled: isEnabled, project: project, toggle: toggle, items: items))
     }
 }
 
 private struct SectionHeadingMenu<Items: View>: ViewModifier {
     let isEnabled: Bool
+    let project: ShownProject?
     let toggle: () -> Void
     @ViewBuilder let items: () -> Items
 
@@ -598,6 +633,7 @@ private struct SectionHeadingMenu<Items: View>: ViewModifier {
                         toggle()
                     }
                     .accessibilityHidden(true)
+                    .id(project)
                 }
         } else {
             content

@@ -1,5 +1,6 @@
 import Foundation
 import OpenTodoModel
+import OpenTodoRepository
 
 /// Where Quick Add was opened, which decides where a task lands unless the user picks
 /// something else (docs/design.md, "Capture"): the open project, Today (due today),
@@ -42,6 +43,16 @@ public enum QuickAddContext: Hashable, Sendable, Codable {
     }
 }
 
+/// What a stored draft can't tell from its line about the `#words` in it (issue #81). Only where they are.
+struct QuickAddTypedNames: Hashable, Sendable, Codable {
+    /// The name that gave the draft its project, and each project of this device that was typed in front of it since.
+    /// If none gave it one, every project of a line that names several. Nobody has said which one counts. So in a form
+    /// that is opened again they hold the task back until somebody does, or the user names a project again.
+    var open: [Range<Int>] = []
+    /// The names that the user picked from the suggestions. They count beside another one, also if they are open.
+    var picked: [Range<Int>] = []
+}
+
 /// The task being captured, as Quick Add keeps it while the user types and as it is
 /// stored so it survives the app being terminated.
 ///
@@ -51,9 +62,13 @@ public enum QuickAddContext: Hashable, Sendable, Codable {
 public struct QuickAddDraft: Hashable, Sendable, Codable {
     /// Where capture started.
     public var context: QuickAddContext
-    public var title: String
+    public var title: String {
+        didSet { if title != oldValue { heldProject = nil } }
+    }
     /// `nil`: no project.
-    public var projectID: ProjectID?
+    public var projectID: ProjectID? {
+        didSet { if projectID != QuickAddModel.untoldProject { heldProject = nil } }
+    }
     /// A section belongs to exactly one project. A different target never inherits it.
     public var initialSection: ProjectSection?
     public var section: ProjectSection? {
@@ -87,6 +102,32 @@ public struct QuickAddDraft: Hashable, Sendable, Codable {
     public var initialProjectID: ProjectID?
     /// The due date the context started with; a different ``due`` is an edit.
     public var initialDue: Due?
+    /// What a server restore had kept aside when the draft got its ``projectID`` (issue #81): the
+    /// ID can be another owner's project since. `nil` when that is not known, which counts as
+    /// before every restore, as in drafts stored before this existed.
+    var projectMark: RestoreMark?
+    /// The same for ``initialProjectID``.
+    var initialProjectMark: RestoreMark?
+    /// The same for the `#words` of ``title``, of the oldest one: the line can be stored before it is read, and
+    /// opened after a restore. `nil` without any, when it is not known, and in drafts stored before this existed.
+    var typedMark: RestoreMark?
+    /// Which projects the window listed when the `#words` of ``title`` were typed, of the oldest one, as a hash of
+    /// their IDs (``ListedProjects/fingerprint``). It tells whether a project that has the name when the draft is
+    /// opened can have come since. `nil` without any `#word`, when it is not known, and in drafts stored before
+    /// this existed.
+    var typedAmong: UInt64?
+    /// Which `#words` of ``title`` nobody has read together, and which ones the user picked. `nil` without any `#word`,
+    /// and in drafts stored before this existed. Every other word in front of the one that such a draft shows can have
+    /// been typed since, so it counts as open (``QuickAddModel/resumeTyping()``).
+    var typedNames: QuickAddTypedNames?
+    /// Whether every project that words gave the draft was one this device had when they were typed (issue #81).
+    /// `false` only in a draft from the store that doesn't say so: earlier versions also took one that only the
+    /// server knew, and noted nothing of it. Opening the draft settles it (``holdUnprovenProject()``).
+    private(set) var isProjectProven = true
+    /// The project that ``holdUnprovenProject()`` took out, while the line stays as it was and waits. Only to recognise
+    /// a task that was stored from this draft (``QuickAddModel/settleStoredDraft()``), also when the app ends before
+    /// that is known: the draft is written without the project by then. Nothing is ever saved into it for this.
+    private(set) var heldProject: ProjectID?
     public var taskID: TaskID
     public var commandID: CommandID
     /// Recognised words in ``title``, highlighted and left out of the saved title.
@@ -95,6 +136,18 @@ public struct QuickAddDraft: Hashable, Sendable, Codable {
     /// Words the user kept as text (× on a chip): parsing that finds them again is
     /// ignored, so they stay in the title.
     public var keptAsText: [QuickAddToken]
+    /// The `#words` that held the task back until another project of the line took it (issue #81). They are text
+    /// beside that one, and hold the task back again once it is deleted, also after a relaunch. Not once they were
+    /// typed again, or the user chose a project or the Inbox by hand.
+    var waitingBeside: [QuickAddToken] = []
+    /// Where ``title`` has what was in it already when ``waitingBeside`` began to wait: a project named there doesn't
+    /// take the text once the other one is deleted. `nil` without such words, and in drafts stored before this existed.
+    var typedBeforeWait: [Range<Int>]?
+    /// Whether another project has the text of ``waitingBeside``, also one picked before the line was read with it.
+    var isWaitingBeside: Bool {
+        let untold = QuickAddModel.untoldProject
+        return projectID != untold && (!waitingBeside.isEmpty || tokens.contains { $0.value == .project(untold) })
+    }
     /// The options that recognised words set, as opposed to the context or the user.
     public var optionsFromWords: Set<QuickAddOption>
     /// The draft as its last save sent it, stored with the draft before the task is written;
@@ -109,12 +162,29 @@ public struct QuickAddDraft: Hashable, Sendable, Codable {
                 sentCopy = nil
                 return
             }
-            copy.sentCopy = nil
+            (copy.sentCopy, copy.foundCopy) = (nil, nil)
             sentCopy = [copy]
         }
     }
     /// ``sent``, in an array because a struct can't hold itself.
     private var sentCopy: [QuickAddDraft]?
+    /// The draft as the store had it, once the app alone has read its line otherwise since: recognition is off now, or
+    /// "tomorrow" is another day. `nil` as soon as the user changes anything. Only to recognise a task that was stored
+    /// from the draft (``QuickAddModel/settleStoredDraft()``), also when the app ends before that is known. Nothing of
+    /// it goes back into the draft or into a task.
+    var found: QuickAddDraft? {
+        get { foundCopy?.first }
+        set {
+            guard var copy = newValue else {
+                foundCopy = nil
+                return
+            }
+            (copy.sentCopy, copy.foundCopy) = (nil, nil)
+            foundCopy = [copy]
+        }
+    }
+    /// ``found``, as ``sentCopy``.
+    private var foundCopy: [QuickAddDraft]?
 
     public init(
         context: QuickAddContext,
@@ -153,7 +223,8 @@ public struct QuickAddDraft: Hashable, Sendable, Codable {
     }
 
     /// Reads drafts stored before recognised words, `evening`, `start`, `recurrence`,
-    /// `labelIDs`, `workspace` and ``sent`` existed, too.
+    /// `labelIDs`, `workspace`, ``projectMark``, ``typedMark``, ``typedAmong``, ``typedNames``, ``isProjectProven``,
+    /// ``heldProject``, ``waitingBeside``, ``typedBeforeWait``, ``sent`` and ``found`` existed, too.
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         context = try container.decode(QuickAddContext.self, forKey: .context)
@@ -169,12 +240,24 @@ public struct QuickAddDraft: Hashable, Sendable, Codable {
         labelIDs = try container.decodeIfPresent([LabelID].self, forKey: .labelIDs) ?? []
         initialProjectID = try container.decodeIfPresent(ProjectID.self, forKey: .initialProjectID)
         initialDue = try container.decodeIfPresent(Due.self, forKey: .initialDue)
+        projectMark = try container.decodeIfPresent(RestoreMark.self, forKey: .projectMark)
+        initialProjectMark = try container.decodeIfPresent(RestoreMark.self, forKey: .initialProjectMark)
+        typedMark = try container.decodeIfPresent(RestoreMark.self, forKey: .typedMark)
+        typedAmong = try container.decodeIfPresent(UInt64.self, forKey: .typedAmong)
+        typedNames = try container.decodeIfPresent(QuickAddTypedNames.self, forKey: .typedNames)
+        // The first versions with the hash didn't say it, but went by it.
+        isProjectProven =
+            try container.decodeIfPresent(Bool.self, forKey: .isProjectProven) ?? (typedAmong != nil)
+        heldProject = try container.decodeIfPresent(ProjectID.self, forKey: .heldProject)
         taskID = try container.decode(TaskID.self, forKey: .taskID)
         commandID = try container.decode(CommandID.self, forKey: .commandID)
         tokens = try container.decodeIfPresent([QuickAddToken].self, forKey: .tokens) ?? []
         keptAsText = try container.decodeIfPresent([QuickAddToken].self, forKey: .keptAsText) ?? []
+        waitingBeside = try container.decodeIfPresent([QuickAddToken].self, forKey: .waitingBeside) ?? []
+        typedBeforeWait = try container.decodeIfPresent([Range<Int>].self, forKey: .typedBeforeWait)
         optionsFromWords = try container.decodeIfPresent(Set<QuickAddOption>.self, forKey: .optionsFromWords) ?? []
         sentCopy = try container.decodeIfPresent([QuickAddDraft].self, forKey: .sentCopy)
+        foundCopy = try container.decodeIfPresent([QuickAddDraft].self, forKey: .foundCopy)
     }
 
     /// A fresh, unedited draft for `context`, with the context's project and due date.
@@ -228,6 +311,26 @@ public struct QuickAddDraft: Hashable, Sendable, Codable {
         keptAsText += tokens(for: option)
         tokens.removeAll { $0.option == option }
         optionsFromWords.remove(option)
+        if option == .project { waitingBeside = [] }
+    }
+
+    /// For a draft from the store, before it is shown: a project that its words gave it, and that this device may not
+    /// have had then, has to be named again by the user. Until then the words stand for
+    /// ``QuickAddModel/untoldProject``, as when they are read now. A project chosen by hand stays, and so does the
+    /// one the form was opened in, which was here.
+    /// - Returns: The project it had, now ``heldProject``; `nil` when the draft stays as it is.
+    @discardableResult
+    mutating func holdUnprovenProject() -> ProjectID? {
+        defer { isProjectProven = true }
+        guard !isProjectProven, optionsFromWords.contains(.project), let project = projectID,
+            project != initialProjectID, project != QuickAddModel.untoldProject
+        else { return nil }
+        projectID = QuickAddModel.untoldProject
+        for index in tokens.indices where tokens[index].option == .project {
+            tokens[index].value = .project(QuickAddModel.untoldProject)
+        }
+        heldProject = project
+        return project
     }
 
     /// Takes the draft to another workspace, which the user chose. Labels belong to one
@@ -247,7 +350,7 @@ public struct QuickAddDraft: Hashable, Sendable, Codable {
             evening = false
             start = nil
         case .priority: priority = TaskItem.defaultPriority
-        case .project: projectID = initialProjectID
+        case .project: (projectID, projectMark) = (initialProjectID, initialProjectMark)
         case .recurrence: recurrence = nil
         case .labels: labelIDs = []
         }
@@ -318,8 +421,9 @@ public struct QuickAddSavedTask: Identifiable, Hashable, Sendable {
 }
 
 /// Recognises dates and tokens typed into the title (docs/design.md, "Capture").
-/// ``QuickAddRecognition`` selects how the app parses. Saving never waits for the server;
-/// a line that was not read yet is read on the device first (``QuickAddDeviceReading``).
+/// ``QuickAddRecognition`` selects how the app parses. A line that was not read yet is read
+/// on the device before it is saved (``QuickAddDeviceReading``); a save waits for the server
+/// only as ``QuickAddModel`` says.
 public protocol QuickAddParsing: Sendable {
     /// What was recognised in `line`, or `nil` for nothing.
     func parse(_ line: String) async throws -> QuickAddParseResult?

@@ -77,42 +77,19 @@ struct ProjectOverviewScreen: View {
             MacUnavailableView(error: error) { await lists.status.retryFailedChanges() }
         case .empty:
             VStack(spacing: 0) {
-                banners
+                MacPinnedStatusBanners(status: lists.status)
                 noProjects
+                    .scrollsWhenTooTall()
             }
         case .content:
             VStack(spacing: 0) {
-                banners
+                MacPinnedStatusBanners(status: lists.status)
                 controls
                 Divider()
                 list(items)
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("project-overview")
-        }
-    }
-
-    @ViewBuilder
-    private var banners: some View {
-        if lists.status.localDataNotice != nil {
-            MacLocalDataBanner(status: lists.status)
-                .padding([.horizontal, .top])
-        }
-        if let notice = lists.status.restoreAccessNotice {
-            MacRestoreAccessNoticeBanner { await lists.status.dismissRestoreAccessNotice(notice) }
-                .padding([.horizontal, .top])
-        }
-        if let notice = lists.status.stoppedMoveNotice {
-            MacStoppedMoveNoticeBanner { await lists.status.dismissStoppedMoveNotice(notice) }
-                .padding([.horizontal, .top])
-        }
-        if let notice = lists.status.purgeNotice {
-            MacPurgeNoticeBanner(notice: notice) { await lists.status.dismissPurgeNotice() }
-                .padding([.horizontal, .top])
-        }
-        if let banner = lists.status.banner {
-            MacStatusBanner(banner: banner) { await lists.status.retryFailedChanges() }
-                .padding([.horizontal, .top])
         }
     }
 
@@ -247,6 +224,8 @@ struct ProjectOverviewScreen: View {
             .disabled(!isManaged)
             .accessibilityHidden(!isManaged)
             .accessibilityIdentifier("project-overview-menu-\(item.id.rawValue)")
+            // An open menu never becomes the next owner's (``TaskDetailBreadcrumbMenu``, issue #81).
+            .id(lists.projects.shown(item.id))
         }
         .contextMenu { menu(item.project, rights) }
     }
@@ -259,14 +238,16 @@ struct ProjectOverviewScreen: View {
 
     @ViewBuilder
     private func menu(_ project: Project, _ rights: ProjectRights) -> some View {
+        let shown = lists.structure.shown(project.id)
         if archivedOnly {
-            StructureArchivedProjectMenu(project: project, structure: lists.structure, failure: $failure)
+            StructureArchivedProjectMenu(
+                project: project, shown: shown, structure: lists.structure, failure: $failure)
         } else {
             StructureProjectMenu(
-                project: project, rights: rights, editor: $editor, deletion: $deletion,
+                project: project, shown: shown, rights: rights, editor: $editor, deletion: $deletion,
                 onSections: { sectionsProject = project },
                 onMove: { step in
-                    Task { failure = await lists.structure.moveProject(project, step) }
+                    Task { failure = await lists.structure.moveProject(project, step, as: shown) }
                 }
             )
         }

@@ -45,6 +45,8 @@ struct DayTimelineView<Banners: View, TaskMenu: View>: View {
     @State private var editing: DayTimelineDraft?
     /// What the editor saved, written once its sheet is gone.
     @State private var saved: DayTimelineDraft?
+    /// Only what happens reads it, so the page isn't drawn again when it changes.
+    @State private var opening = DayTimelineOpening()
     @Environment(\.calendar) private var calendar
     @Environment(\.locale) private var locale
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -103,23 +105,56 @@ struct DayTimelineView<Banners: View, TaskMenu: View>: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: Spacing.m) {
-                    if !pinsHeader { header }
+                    if !pinsHeader {
+                        header
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .id(Self.headerID)
+                            .onScrollVisibilityChange(threshold: 0.01) { opening.headerShows($0) }
+                    }
                     eachMinute { day, now in
                         DayTimelineHours(day: day, now: now, model: model, actions: actions, edit: edit)
                             .padding(.horizontal, Spacing.l)
-                            .task {
+                            #if os(iOS)
+                        .onGeometryChange(for: DayTimelineHourPlace?.self) { [calendar] hours in
+                            DayTimelineHourPlace(in: day, at: now, calendar: calendar, height: hours.size.height)
+                        } action: {
+                            opening.hour = $0
+                        }
+                            #endif
+                            .onAppear { opening.pageAppears() }
+                            .task(id: opensAtNotice) {
                                 // Let the hours take their places first.
                                 await Task.yield()
-                                guard let hour = day.firstHour(at: now, calendar: calendar) else { return }
-                                proxy.scrollTo(hour, anchor: .top)
+                                guard opening.isFollowed else { return }
+                                if opensAtNotice {
+                                    proxy.scrollTo(Self.headerID, anchor: .top)
+                                } else if let hour = day.firstHour(at: now, calendar: calendar) {
+                                    proxy.scrollTo(hour, anchor: .top)
+                                }
                             }
                     }
                     .typesettingLanguage(locale.language)
                 }
-                .padding(.bottom, Spacing.xl)
+                .padding(.bottom, DayTimelineOpening.bottomSpace)
+                #if os(iOS)
+                .id(Self.pageID)
+                #endif
             }
-            .safeAreaBar(edge: .top, spacing: 0) {
-                if pinsHeader { header }
+            #if os(iOS)
+            .onScrollGeometryChange(for: DayTimelineReach.self, of: DayTimelineReach.init) { old, new in
+                opening.reaches = [old, new]
+                if new.leavesRoomEmpty(after: old) { proxy.scrollTo(Self.pageID, anchor: .bottom) }
+            }
+            .onGeometryChange(for: DayTimelineRoom.self, of: DayTimelineRoom.init) { old, new in
+                guard !opensAtNotice, let hour = opening.hourCutOff(from: old, to: new) else { return }
+                proxy.scrollTo(hour, anchor: .top)
+            }
+            #endif
+            .pinnedHeader(isPinned: pinsHeader) { header }
+            // Before the page is laid out without the notice.
+            .onChange(of: opensAtNotice) { opening.noticeChanges(waits: opensAtNotice) }
+            .onScrollPhaseChange { _, phase in
+                if phase == .interacting { opening.userScrolls() }
             }
             #if os(iOS)
             .syncRefreshable()
@@ -151,6 +186,21 @@ struct DayTimelineView<Banners: View, TaskMenu: View>: View {
         return !typeSize.isAccessibilitySize
     }
 
+    private static var headerID: String { "timeline-header" }
+    #if os(iOS)
+    /// All that scrolls, with the room below the last hour.
+    private static var pageID: String { "timeline-page" }
+    #endif
+
+    /// Whether a notice scrolls along that says once what a server did, until Dismiss: at the hour it
+    /// would be far out of sight. Not the sync status, which comes and goes by itself and would keep the
+    /// timeline from the hour for as long as the device is offline.
+    private var opensAtNotice: Bool {
+        let status = actions.lists.status
+        return !pinsHeader
+            && (status.restoreAccessNotice != nil || status.stoppedMoveNotice != nil || status.purgeNotice != nil)
+    }
+
     private var header: some View {
         eachMinute { day, _ in
             VStack(alignment: .leading, spacing: Spacing.s) {
@@ -162,10 +212,111 @@ struct DayTimelineView<Banners: View, TaskMenu: View>: View {
                     .redrawnWhenChanged()
             }
             .padding(.vertical, Spacing.s)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }
+
+/// Where the page shows by itself: at the hour, or at a notice that scrolls along above it, as a list
+/// does. Only until the user goes somewhere else; what comes or goes then doesn't move the page.
+struct DayTimelineOpening: Equatable {
+    /// Below the last hour.
+    static var bottomSpace: CGFloat { Spacing.xl }
+
+    #if os(iOS)
+    /// The hour to go to now.
+    var hour: DayTimelineHourPlace?
+    /// Whether the page was at its end, before and after that or its size last changed.
+    var reaches: [DayTimelineReach] = []
+    #endif
+    /// Whether the page still goes where it opens.
+    private(set) var isFollowed = true
+    private var hasScrolled = false
+    private var showsHeader = false
+
+    mutating func pageAppears() {
+        isFollowed = true
+        hasScrolled = false
+    }
+
+    mutating func userScrolls() { hasScrolled = true }
+
+    /// The header with the notice came into view or left it.
+    mutating func headerShows(_ shows: Bool) { showsHeader = shows }
+
+    /// The first notice came or the last one went. A long one has to be scrolled to its Dismiss, so
+    /// the user is still at it while the header shows, and goes on to the hour from there.
+    mutating func noticeChanges(waits: Bool) {
+        isFollowed = waits ? !hasScrolled : showsHeader
+        if isFollowed { hasScrolled = false }
+    }
+
+    #if os(iOS)
+    /// The hour to go to again when the room for the hours got smaller: the window was turned or resized, or the
+    /// header above them grew.
+    ///
+    /// The page then keeps what is at its top, which is the hour. Not so in the evening: the page ends before
+    /// the hour is at the top, so it opened at its end, with earlier hours above. Those would stay, and the
+    /// hour would be cut off. Only for a page that is still at its end: wherever else the user went, it stays.
+    func hourCutOff(from old: DayTimelineRoom, to new: DayTimelineRoom) -> Date? {
+        guard let hour, new.height < old.height, old.visible >= hour.rest,
+            // SwiftUI may already have told how it is at the new size.
+            reaches.last(where: { $0.visible == old.visible })?.isEnd == true
+        else { return nil }
+        return hour.date
+    }
+    #endif
+}
+
+#if os(iOS)
+/// The hour a timeline opens at, and how much of the page there is from it on.
+struct DayTimelineHourPlace: Equatable {
+    let date: Date
+    let rest: CGFloat
+
+    /// - Parameter height: of all hours of `day`.
+    init?(in day: DayTimeline, at now: Date, calendar: Calendar, height: CGFloat) {
+        guard let hour = day.firstHour(at: now, calendar: calendar) else { return nil }
+        let hours = CGFloat(day.window.upperBound.timeIntervalSince(day.window.lowerBound) / 3600)
+        let scale = DayTimelineScale(window: day.window, hourHeight: (height - 2 * DayTimelineScale.inset) / hours)
+        date = hour
+        rest = scale.height - scale.y(hour) + DayTimelineOpening.bottomSpace
+    }
+}
+
+/// How much room the hours have.
+struct DayTimelineRoom: Equatable {
+    let visible: CGFloat
+    /// With what the keyboard covers, so it doesn't change this.
+    let height: CGFloat
+
+    init(_ page: GeometryProxy) {
+        visible = page.size.height
+        height = visible + page.safeAreaInsets.bottom
+    }
+}
+
+/// Whether the page is scrolled to its end, with as much of it as shows.
+struct DayTimelineReach: Equatable {
+    let visible: CGFloat
+    let isEnd: Bool
+    /// Scrolled further than that. Not a page that is shorter than the room for it, at its top.
+    let isPastEnd: Bool
+
+    init(_ page: ScrollGeometry) {
+        // Without the insets.
+        visible = page.containerSize.height
+        let top = page.contentOffset.y + page.contentInsets.top
+        isEnd = top + visible > page.contentSize.height - 1
+        isPastEnd = top > 1 && top + visible > page.contentSize.height + 1
+    }
+
+    /// Whether there is now more room than the rest of the page fills. The page keeps what is at its top when the
+    /// header above the hours gets smaller, as after Dismiss, even if the day then ends far above the lower edge.
+    ///
+    /// Only the room counts: a page that is pulled past its end with a finger goes back by itself.
+    func leavesRoomEmpty(after old: DayTimelineReach) -> Bool { isPastEnd && visible > old.visible }
+}
+#endif
 
 /// Which project's tasks are named. Nothing while no task of Today is in a project.
 private struct DayTimelineFilterPicker: View {
@@ -360,7 +511,7 @@ private struct DayTimelineCard<TaskMenu: View>: View {
         .contextMenu {
             DayTimelineTaskMenu(task: task, day: day, model: model, actions: actions, edit: edit)
         }
-        .modifier(DayTimelineDragging(task: task, owner: actions.lists.owner, isEnabled: canReschedule))
+        .modifier(DayTimelineDragging(task: task, lists: actions.lists, isEnabled: canReschedule))
         .typesettingLanguage(locale.language)
     }
 

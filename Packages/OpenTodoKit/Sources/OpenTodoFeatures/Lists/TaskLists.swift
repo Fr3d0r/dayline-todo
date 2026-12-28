@@ -88,6 +88,7 @@ public final class TaskLists {
         self.undo = undo
         self.parentOffer = parentOffer
         projects = ProjectsModel(repository: repository, status: status)
+        undo.projects = projects
         let labels = LabelsModel(repository: repository)
         self.labels = labels
         structure = StructureModel(repository: repository, undo: undo) { [weak labels] in labels?.labels ?? [] }
@@ -120,6 +121,7 @@ public final class TaskLists {
             group.addTask { await self.observeSubtasks() }
             group.addTask { await self.editDrafts.removeDrafts(ofTasksMissingIn: self.repository) }
             group.addTask { await self.status.run() }
+            group.addTask { await self.undo.followReach() }
             group.addTask { await self.projects.run() }
             group.addTask { await self.labels.run() }
             group.addTask { await self.structure.run() }
@@ -144,6 +146,7 @@ public final class TaskLists {
     public func runForTaskWindow() async {
         await withDiscardingTaskGroup { group in
             group.addTask { await self.status.run() }
+            group.addTask { await self.undo.followReach() }
             group.addTask { await self.projects.run() }
             group.addTask { await self.labels.run() }
             group.addTask { await self.structure.run() }
@@ -165,6 +168,10 @@ public final class TaskLists {
     /// actions), in display order: not the ones the user may only view (issue #334,
     /// ``TeamModel/taskTargets(_:)``).
     public var moveTargets: [ProjectRow] { team.taskTargets(projects.rows) }
+
+    /// ``moveTargets`` for a sheet that the user opened with `shown`. A sheet takes these and never the ones
+    /// of now, which can be another owner's since a server restore (issue #81, ``ShownProjects``).
+    public func moveTargets(in shown: ShownProjects) -> [ProjectRow] { projects.rows(moveTargets, in: shown) }
 
     /// A model for one project's list.
     public func projectModel(_ id: ProjectID) -> ProjectModel {

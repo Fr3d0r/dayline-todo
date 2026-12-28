@@ -3,6 +3,7 @@ import OpenTodoCredentials
 import OpenTodoFeatures
 import OpenTodoModel
 import OpenTodoRepository
+import Synchronization
 import Testing
 @testable import OpenTodo
 
@@ -321,11 +322,72 @@ extension Command {
 /// intent waits for the local copy.
 final class InterruptedRepository: Repository {
     private let base: FixtureRepository
+    private let replaced: Set<ProjectID>
+    private let marks: [TaskID: String]
     private let change: @MainActor () -> Void
+    /// What a server restore has kept aside by now.
+    let mark = Mutex(RestoreMark())
 
-    init(_ base: FixtureRepository, _ change: @escaping @MainActor () -> Void) {
+    /// - Parameters:
+    ///   - replaced: Projects that another owner has since a server restore.
+    ///   - marks: What tells the tasks that have the ID of an earlier one since a restore from that one.
+    init(
+        _ base: FixtureRepository, replaced: Set<ProjectID> = [], marks: [TaskID: String] = [:],
+        _ change: @escaping @MainActor () -> Void = {}
+    ) {
         self.base = base
+        self.replaced = replaced
+        self.marks = marks
         self.change = change
+    }
+
+    /// Refuses a replaced project unless the caller knows that it was chosen since, as the account's
+    /// own repository does.
+    func create(
+        _ task: TaskItem, id: CommandID, chosenAt mark: RestoreMark, isKnown: Bool
+    ) async throws -> CommandID {
+        if let project = task.projectID, replaced.contains(project), mark == RestoreMark() {
+            throw CommandError.unsupported(task.id, .readOnlyProject)
+        }
+        return try await base.create(task, id: id, chosenAt: mark, isKnown: isKnown)
+    }
+
+    func restoreMark() async throws -> RestoreMark { mark.withLock { $0 } }
+
+    func namesakes() -> AsyncStream<[TaskID: TaskNamesake]> {
+        AsyncStream { [base, marks] continuation in
+            Task {
+                var namesakes: [TaskID: TaskNamesake] = [:]
+                for (id, mark) in marks {
+                    guard let task = try? await base.currentTask(id) else { continue }
+                    namesakes[id] = TaskNamesake(mark: mark, task: task)
+                }
+                continuation.yield(namesakes)
+                continuation.finish()
+            }
+        }
+    }
+
+    func isAnother(_ shown: ShownTask) async throws -> Bool { marks[shown.id] != shown.namesake }
+
+    /// Refuses a change that was made on another task with the ID, as the account's own repository does.
+    func perform(
+        _ command: Command, for shown: ShownTask, ifUnchangedSince revision: CompletionRevision?
+    ) async throws -> Bool {
+        if try await isAnother(shown) { throw CommandError.taskNotFound(command.taskID) }
+        _ = try await base.perform(command)
+        return true
+    }
+
+    func perform(_ command: StructureCommand) async throws -> CommandID { try await base.perform(command) }
+
+    /// Refuses what the user began for a replaced project before the restore, as the account's own
+    /// repository does.
+    func perform(
+        _ command: StructureCommand, enteredFor project: ProjectID, at mark: RestoreMark
+    ) async throws -> CommandID? {
+        if replaced.contains(project), mark == RestoreMark() { return nil }
+        return try await base.perform(command)
     }
 
     func currentTask(_ id: TaskID) async throws -> TaskItem? {
