@@ -8,6 +8,10 @@ Select the circle beside a task to complete it. If it was a mistake, there are s
 
 On iPhone, tap **Undo** at the bottom of the list, or at the top of an open task. On the Mac, press `⌘Z`. This works for completing, moving, changing and deleting. Tasks you complete one right after another are undone together.
 
+A few seconds after a change, only a small arrow stays at the end of the bar on iPhone and iPad. Tap it to see what it takes back, then choose **Undo**. Right after you undo something, **Redo** brings it back.
+
+If you don't need the button, turn off **Show Undo button** under **Settings** › **Appearance**. Shaking your iPhone or iPad and `⌘Z` still undo.
+
 ## Reopen a completed task
 
 Open **Completed** and select the circle again. Inside a project, turn on **Show Completed** to see its finished tasks below the open ones.
@@ -22,7 +26,7 @@ If a task can't return to its old place, Dayline may offer **Restore a copy to I
 
 ## Tasks with subtasks
 
-Completing a task also completes its open subtasks. You can change that for your whole account under **Settings** › **Today & Upcoming** with **Complete subtasks with parent**. When you finish the last subtask, Dayline asks whether to complete the task too.
+Completing a task also completes its open subtasks. You can change that for your whole account under **Settings** › **Today & Upcoming** with **Complete subtasks with parent**. Subtasks that stay open in a completed task are shown only there, and their reminders wait until you reopen it. When you finish the last subtask, Dayline asks whether to complete the task too.
 
 > [!NOTE]
 > Deleting a task also deletes its subtasks, without asking first. Undo or the Trash brings all of them back.

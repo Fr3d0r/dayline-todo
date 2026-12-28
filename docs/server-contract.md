@@ -312,7 +312,12 @@ Dayline 1.0 has no account key. Use the unlocked web app for personal content in
 - **Sub-projects:** `project.parent_id`, any depth; same rules [API "Sub-projects"], [SYNC "Trees: sub-projects"].
 - **Sections:** entity `section {id, name, project_id (fixed), position, color, icon, flow_mode, aisle, created_at, deleted_at}`; deleting a section sets `section_id: null` on its open tasks [API "Sections"].
 - An orphan (parent missing, deleted or in another project; project parent archived/deleted) is shown at top level; nothing is repaired [SYNC].
-- **Kept subtasks:** an open, not deleted task with a live (not deleted) completed ancestor at any depth is "kept", not an orphan: it is hidden from lists, counts, the badge, reminders and search, and shown only in its parent's subtasks, where it can be opened, edited, completed or deleted; reopening the ancestor brings it back. This holds whatever the setting is (an older client or REST may have completed only the parent) (`U:openspec/specs/subtasks/spec.md#L229` "Kept subtasks", `U:web/src/lib/subtasks.ts#L107-L128`, `U:docs/keep-open-subtasks.md` at v1.15.0; since 1.9.0 [CL]). Upstream's own `docs/sync.md` still describes a completed parent as making an orphan; its spec and code follow the kept rule. **This client diverges** (owner decision on issue #408; it followed the kept rule from issue #136 until then): with **Complete subtasks with parent** off, the open subtasks of a completed parent stay in Today, Upcoming, the Inbox, their project, labels, Search, the counts and the badge like any open task, their reminders still fire, and they also show under their parent (the iPhone's detail and the Mac's inspector, **Subtasks**). The web app hides the same tasks, so its lists and counts can be shorter than this client's.
+- **Kept subtasks:** an open, not deleted task with a live (not deleted) completed ancestor at any depth is "kept", not an orphan: it is hidden from lists, counts, the badge, reminders and search, and shown only in its parent's subtasks, where it can be opened, edited, completed or deleted; reopening the ancestor brings it back. This holds whatever the setting is (an older client or REST may have completed only the parent) (`U:openspec/specs/subtasks/spec.md#L229` "Kept subtasks", `U:web/src/lib/subtasks.ts#L107-L128`, `U:docs/keep-open-subtasks.md` at v1.15.0; since 1.9.0 [CL]). Upstream's own `docs/sync.md` still describes a completed parent as making an orphan; its spec and code follow the kept rule. At v1.25.1 the web app and its help page "Keep open subtasks" say the same: "Open subtasks of tasks completed earlier are kept the same way, for example when an older app or the API completed only the parent. Open that task to find them." An import can leave them too: a completed task without a project with an open child and grandchild, and no value of the setting.
+  - **This client** does the same whatever `complete_subtasks` says (owner decision of 2026-12-25 on issue #136 of dayline-todo; it replaces the one on issue #408, which kept these tasks in the lists with **Complete subtasks with parent** off): they are in no list, count, badge, search, Spotlight or label, and their reminders wait, those planned already too. They are in the completed task (the detail on iPhone and iPad and the Mac's inspector, **Subtasks**), which **Completed** lists and Search finds. No task is changed, and once no task above them is completed they are back.
+  - The setting only decides what completing a parent does, here as there.
+  - The completed task can be in another project than the subtask, as upstream, whose rule doesn't compare the projects either (`subtasks.ts`, checked again at v1.25.1). Sync accepts such a parent, REST does not. The detail of a completed task therefore lists everything below it in any project (`SubtaskChecklist`), and each is completed, reopened and opened there. Completing, moving or deleting the task still changes only its own project's subtasks, and nothing puts the others elsewhere.
+  - A parent hides nothing when it is missing, deleted or in a deleted project, or once the account may not see it any more: then the subtask is an orphan and listed. The same goes for a cycle without a completed task.
+  - The rule is `KeptSubtasks` (OpenTodoModel). Every list, count and the reminders have it in their query, so they agree.
 
 ### Projects
 
@@ -341,6 +346,8 @@ Dayline 1.0 has no account key. Use the unlocked web app for personal content in
 ### Labels
 
 `label {id, name, color, position, created_at, deleted_at, group_by, sort_by, sort_dir, row_layout, manual_order, workspace_id}`, personal per account [SURF `ops.label`]; `workspace_id` is modelled since #196 (read only, see [Workspaces](#workspaces-issue-196)). `task.labels` holds ids, not names; deleted or not-yet-received ids are kept but hidden; concurrent offline edits of one task's labels keep only one array (whole-value LWW) [SYNC "Task labels"].
+
+The list can name a label twice. The server keeps it as any client sent it, by `POST`, `PATCH` or an op, and sends it on that way, also to the other members of a shared project (read from the answers of 1.6.0, 1.14.0 and 1.25.1 servers to made-up accounts, 25 December 2026). `quick-add/parse` repeats a label that the line repeats. This client stores and shows such a task like any other: the row and the register keep the list as sent, and the task is in the label's list and count once.
 
 ### Deletes
 
@@ -475,6 +482,22 @@ Model: a **field-level last-writer-wins operation log** (a state-based CRDT of L
 - Deletion is the field `deleted_at` (LWW, so a newer delete beats older edits and the entity does not reappear); restore = `deleted_at: null` [SYNC "Deletes"].
 - Purged entities arrive in `purged` (`{entity, entityId}`); delete them locally together with any outbox ops for them. Late ops for purged entities are discarded and counted as duplicates [SYNC "Purge"].
 - A project that disappears from `memberships` (unshared/left) must be purged locally with its tasks [SYNC "Sharing scopes"].
+
+#### Projects that are gone
+
+What a device is told about a project that others no longer see, observed on a disposable 1.25.1 server (issue #136 of dayline-todo). A device with an older copy and one that signs in afresh end up the same in every row but the last.
+
+| On the server | `GET /api/v1/projects` | `/sync` | This client |
+|---|---|---|---|
+| Archived | Listed, `archived: true` | The project's `archived` op | In the archive, with its tasks |
+| In the Trash | Only with `include_deleted=true` | The project's `deleted_at` op | In no list; back when restored |
+| Purged: by hand, by emptying the Trash, or after the retention time | Missing, also with `include_deleted=true` | A marker in `purged`, for a new device too, whatever the page. A later op for it is a duplicate and creates nothing | Removed with its tasks, sections and unsent changes |
+| Shared by someone else, and the share ended | Missing | No longer in `memberships` | Removed the same way |
+| The account's own, then shared, given to someone else and left, all between two syncs of a device | Missing | Nothing: no op, no marker, and the device never knew it as shared | Stays on this device; a new sign-in does not have it |
+
+- **Absence says nothing.** An exchange sends changes, so it leaves out every project that did not change; a page, an answer from before a restore and a withheld project ([Restores](#cursor-semantics)) leave out more. This client removes a project only for one of the three signals above, never because an answer or a REST list lacks it. That also keeps projects with changes not sent yet.
+- **A REST list can be shorter than the account.** A token can be limited to some workspaces (`POST /api/v1/tokens` with `workspaces`). `GET /api/v1/projects` then leaves out the projects of the others without saying so, also with `include_deleted=true`, and `/sync` refuses the token (403 `token_restricted`). Comparing such a list with a device shows a difference that is none.
+- **An overtaken answer.** Two exchanges can cross: the answer from before the purge may arrive after the marker, and would bring the project back with its name and tasks for good, because the server never mentions it again. Dayline 1.0.0 stored it. Since 1.1.0 an answer from behind the cursor is discarded (`ExchangePlan.overtaken(by:in:)`), and Undo and Redo no longer write to a project that is gone. A copy that 1.0.0 brought back stays until the account is signed in afresh.
 
 ### Conflict behaviour
 

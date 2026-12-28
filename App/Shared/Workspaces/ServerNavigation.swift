@@ -1,3 +1,4 @@
+import OpenTodoExtensionBridge
 import OpenTodoFeatures
 import OpenTodoModel
 import SwiftUI
@@ -92,10 +93,16 @@ final class ServerNavigation {
     private(set) var pending: Request?
     var signInOffer: SignInOffer?
     private var opening: UUID?
+    /// Finds where the list of a tapped widget is.
+    @ObservationIgnored private var lookup: UUID?
     /// Also covers the interval between a menu selection and the session starting the switch.
     var isOpeningServer: Bool { opening != nil }
-    /// The server that is being opened, for "Switching to …".
+    /// The server that is being opened, for "Switching to …". A quick switch is over before a view
+    /// has seen it.
     private(set) var openingAccount: StoredAccount.ID?
+    /// Another server than the open one was chosen in this window. Stays, so that the views of the
+    /// next account can still ask for it (issue #56).
+    private(set) var hasChosenAnotherServer = false
     /// What to open once the open server is signed in to.
     @ObservationIgnored private var resuming: Request?
     /// Waits for that sign-in to end, one way or the other.
@@ -107,11 +114,18 @@ final class ServerNavigation {
     private func begin() {
         failed = false
         pending = nil
+        lookup = nil
         signInOffer = nil
         stopOpening()
         resuming = nil
         signIn?.cancel()
         signIn = nil
+    }
+
+    private func startOpening(_ id: StoredAccount.ID, attempt: UUID, in session: AccountSession) {
+        opening = attempt
+        openingAccount = id
+        if id != session.account?.id { hasChosenAnotherServer = true }
     }
 
     private func stopOpening() {
@@ -136,8 +150,7 @@ final class ServerNavigation {
             pending = request
             return
         }
-        opening = request.id
-        openingAccount = target.id
+        startOpening(target.id, attempt: request.id, in: session)
         Task {
             guard opening == request.id else { return }
             do throws(ServerChangeError) {
@@ -163,6 +176,39 @@ final class ServerNavigation {
         }
     }
 
+    /// Opens the list a tapped widget is set to (issue #128): its workspace first, when the window shows
+    /// another one. A list that is gone is said to be, and nothing else opens in its place.
+    /// - Parameter openInbox: shows the only Inbox of an account without workspaces to choose from.
+    func open(
+        widgetList place: WidgetListPlace, in lists: TaskLists, accounts: AppAccounts,
+        openInbox: @escaping () -> Void
+    ) {
+        begin()
+        let attempt = UUID()
+        lookup = attempt
+        Task {
+            let target = await WidgetListTarget.resolve(place, in: lists.repository)
+            // The user, or another request, went somewhere else meanwhile.
+            guard lookup == attempt else { return }
+            lookup = nil
+            // `nil`: this account was closed.
+            guard let target, accounts.repository as AnyObject === lists.repository as AnyObject else { return }
+            switch target {
+            case .inbox: openInbox()
+            case let .workspace(workspace): open(Request(workspace: workspace, owner: lists.owner), accounts: accounts)
+            case let .project(project, workspace):
+                open(
+                    Request(project: ProjectRef(project, owner: lists.owner), workspace: workspace),
+                    accounts: accounts)
+            case .gone:
+                fail(
+                    place.isInbox
+                        ? Text("This server or workspace is no longer available.", tableName: "Servers")
+                        : Text("This project is no longer available on that server.", tableName: "Servers"))
+            }
+        }
+    }
+
     /// Opens a server itself, without a destination to check: this device knows none of its
     /// workspaces, or it needs a new sign-in, which starts as soon as it is open. This window
     /// says why it did not open.
@@ -176,8 +222,7 @@ final class ServerNavigation {
         }
         guard id != session.account?.id else { return }
         let attempt = UUID()
-        opening = attempt
-        openingAccount = id
+        startOpening(id, attempt: attempt, in: session)
         Task {
             guard opening == attempt else { return }
             do throws(ServerChangeError) {
@@ -207,8 +252,7 @@ final class ServerNavigation {
         guard !session.isInTransition, !session.isChangingServer, !gate.isRenewingSignIn, !gate.isSigningInAgain
         else { return fail(ServerSwitchProblem.busy.message) }
         let attempt = UUID()
-        opening = attempt
-        openingAccount = id
+        startOpening(id, attempt: attempt, in: session)
         Task {
             guard opening == attempt else { return }
             do throws(ServerChangeError) {

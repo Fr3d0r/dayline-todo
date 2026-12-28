@@ -213,6 +213,22 @@ struct SiriEncryptedSessionTests {
         }
     }
 
+    @Test("Only reported as encrypted: Add Task stores as before and repeats nothing, Complete Task shows no title")
+    func reportedAccount() async throws {
+        (state.unlocked, state.deviceLocked, state.screenLocked) = (false, true, true)
+        bridge.applyPrivacy(.reported("account-a"))
+        for project in [nil, "own", "team"] as [ProjectID?] {
+            let added = try await add(to: project)
+            #expect(text(AddTaskIntent.answer(for: added, through: bridge)) == "Task added.")
+        }
+        #expect(await base.pendingCommands().count == 3)
+
+        (state.deviceLocked, state.screenLocked) = (false, false)
+        await expectRefusal(.accountUnavailable, saved: nil)
+        await expectRefusal(.accountUnavailable, saved: TaskRef("t1", owner: owner).intentIdentifier)
+        #expect(await base.pendingCommands().count == 3)
+    }
+
     // MARK: Changes while an intent runs
 
     @Test("Launched for a shortcut: it waits until the session is verified, and is refused if it stays locked")
@@ -268,6 +284,70 @@ struct SiriEncryptedSessionTests {
         state.unlocked = true
         await #expect(throws: TaskIntentError.accountUnavailable) { try await add(to: "own") }
         await expectNothingWritten()
+    }
+
+    @Test("Reported as encrypted while Complete Task reads: it writes nothing, and says the same of every task")
+    func reportedDuringRead() async throws {
+        let base = FixtureRepository(
+            projects: [Project(id: "own", name: "MARKER own")],
+            tasks: [
+                TaskItem(id: "open", title: "MARKER open", projectID: "own", createdAt: Date()),
+                TaskItem(id: "step", title: "MARKER step", projectID: "own", parentID: "open", createdAt: Date()),
+                TaskItem(id: "done", title: "MARKER done", completedAt: Date(), createdAt: Date()),
+            ])
+        await base.setOffline(true)
+        var reads = 0
+        let repository = InterruptedRepository(base) { [bridge] in
+            reads += 1
+            bridge.applyPrivacy(.reported("account-a"))
+        }
+        bridge.follow(repository, owner: owner)
+        for id in ["open", "done", "gone"] as [TaskID] {
+            let task = TaskRef(id, owner: owner).intentIdentifier
+            // The shortcut's task was taken before the report, so nothing was chosen or asked.
+            bridge.applyPrivacy(.legacy)
+            #expect(try await CompleteTaskIntent.complete(task, through: bridge).outcome == .refused)
+            let before = reads
+            #expect(before > 0)
+            // Reported before it starts: the task is not even looked up.
+            await #expect(throws: TaskIntentError.accountUnavailable) {
+                try await CompleteTaskIntent.complete(task, through: bridge).outcome
+            }
+            #expect(reads == before)
+        }
+        #expect(await base.pendingCommands().isEmpty)
+
+        // Without the report the same task is completed, with its subtask.
+        bridge.follow(base, owner: owner)
+        bridge.applyPrivacy(.legacy)
+        let task = TaskRef("open", owner: owner).intentIdentifier
+        let outcome = try await CompleteTaskIntent.complete(task, through: bridge).outcome
+        #expect(CompletionReceipt(outcome)?.commands.count == 2)
+    }
+
+    @Test("Reported as encrypted once Add Task has stored: its answer repeats nothing, also after a switch")
+    func reportedBeforeAnswer() async throws {
+        bridge.applyPrivacy(.legacy)
+        let added = [try await add(), try await add(to: "own")]
+        #expect(added.allSatisfy { !$0.withholdsContent })
+        for added in added {
+            #expect(text(AddTaskIntent.answer(for: added, through: bridge)).contains("Buy milk"))
+        }
+        bridge.applyPrivacy(.reported("account-a"))
+        for added in added {
+            #expect(text(AddTaskIntent.answer(for: added, through: bridge)) == "Task added.")
+        }
+        #expect(await base.pendingCommands().count == 2, "Both stay stored")
+
+        // By now the policy speaks for the next account, and only the account list knows.
+        bridge.isReportedAccount = { [owner] in $0 == owner }
+        bridge.applyPrivacy(.legacy)
+        bridge.follow(FixtureRepository(projects: [], tasks: []), owner: .account(AccountID(rawValue: "account-b")))
+        for added in added {
+            #expect(text(AddTaskIntent.answer(for: added, through: bridge)) == "Task added.")
+        }
+        let next = try await AddTaskIntent.add("Buy milk", to: nil, due: nil, through: bridge)
+        #expect(text(AddTaskIntent.answer(for: next, through: bridge)) == "Added “Buy milk” to the Inbox.")
     }
 
     // MARK: - Helpers

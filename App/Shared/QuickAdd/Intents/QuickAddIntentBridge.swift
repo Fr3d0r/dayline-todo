@@ -43,6 +43,11 @@ struct IntentCapture {
 /// An encrypted account's policy stays unknown, unlocked or not, so nothing of it is listed
 /// or named for the system. An intent the user runs may still change it, on the open account's
 /// own repository, while its session is unlocked and so is the device (``allowsWrites(in:)``).
+///
+/// An account that was reported as encrypted (``IntegrationPrivacy/Encryption/reported``) is named
+/// and listed nowhere either. It is still an ordinary one, so Add Task stores for it as before.
+/// Complete Task is refused there (``allowsCompletion(in:)``): its question would show titles, and
+/// there is no session to unlock.
 @Observable
 @MainActor
 final class QuickAddIntentBridge {
@@ -99,6 +104,9 @@ final class QuickAddIntentBridge {
     /// Waits a moment while the encrypted session has not checked the account yet, as when the
     /// system launches the app for an intent; set by the app on live data.
     @ObservationIgnored var waitForSession: (@MainActor () async -> Void)?
+    /// Whether an account was reported as encrypted, also one that is not open any more; set by the
+    /// app on live data. Read through ``isReported(_:)``.
+    @ObservationIgnored var isReportedAccount: (@MainActor (RouteOwner) -> Bool)?
     /// What an account is called while several are signed in (issue #60); set by the app on
     /// live data. Read through ``accountName(of:)``, which asks first whether it may be shown.
     @ObservationIgnored var accountNames: (@MainActor (RouteOwner) -> IntentAccountName?)?
@@ -128,10 +136,25 @@ final class QuickAddIntentBridge {
         !privacy.showsLists(for: target.owner)
     }
 
+    /// Whether `target`'s account is encrypted, or not known to be ordinary. Not one that was only
+    /// reported as encrypted: it withholds its content too, and takes writes as before.
+    func isEncrypted(_ target: IntentTarget) -> Bool {
+        !privacy.ignoringReport.showsLists(for: target.owner)
+    }
+
+    /// Whether the account of `owner` was only reported as encrypted (issue #81): the open one by the
+    /// policy, any other by the account list. A running intent asks this again right before it writes
+    /// or answers, because the report can come at any time.
+    func isReported(_ owner: RouteOwner) -> Bool {
+        privacy.isReported(owner) || isReportedAccount?(owner) == true
+    }
+
     /// Lets the intents use the encrypted account of `session` while it is unlocked
-    /// (issue #81). The session is asked at each use, never remembered as unlocked.
+    /// (issue #81). The session is asked at each use, never remembered as unlocked. It also says
+    /// which accounts were reported as encrypted.
     func followEncryption(of session: AccountSession) {
         isSessionUnlocked = { [weak session] target in session?.isUnlocked(for: target) == true }
+        isReportedAccount = { [weak session] owner in session?.isReportedEncrypted(owner) == true }
         waitForSession = { [weak session] in await session?.waitUntilEncryptionVerified() }
     }
 
@@ -194,16 +217,21 @@ final class QuickAddIntentBridge {
     /// ``requireWrites(in:)`` as an answer. An intent that reads before it writes asks again
     /// right before the write: the account can change or lock while it reads (issue #60).
     ///
-    /// Where the policy withholds the content, an encrypted account, the device has to be
-    /// unlocked too, and an unknown policy counts as allowed only while the open account's own
-    /// session says that it is unlocked. A policy that says locked, or names another account,
-    /// always refuses.
+    /// In an encrypted account (``isEncrypted(_:)``) the device has to be unlocked too, and an
+    /// unknown policy counts as allowed only while the open account's own session says that it is
+    /// unlocked. A policy that says locked, or names another account, always refuses.
     func allowsWrites(in target: IntentTarget) -> Bool {
         guard target.isSame(as: intentTarget) else { return false }
-        guard withholdsContent(of: target) else { return privacy.allowsWrites(for: target.owner) }
+        guard isEncrypted(target) else { return privacy.allowsWrites(for: target.owner) }
         guard !isDeviceLocked(), !isScreenLocked() else { return false }
         return privacy.allowsWrites(for: target.owner)
             || (privacy == .unknown && isSessionUnlocked?(target) == true)
+    }
+
+    /// Whether Complete Task may write in `target` now: as ``allowsWrites(in:)``, but not in an
+    /// account that was reported as encrypted. That one takes every other write as before.
+    func allowsCompletion(in target: IntentTarget) -> Bool {
+        allowsWrites(in: target) && !isReported(target.owner)
     }
 
     /// ``requireWrites(in:)`` for the start of an intent: the system can launch the app for it,
@@ -219,8 +247,9 @@ final class QuickAddIntentBridge {
     /// Throws unless a running intent may show titles of `target`'s encrypted account in a
     /// question on screen: only while it may write there and the session itself is unlocked.
     func requireQuestions(in target: IntentTarget) throws {
-        try requireWrites(in: target)
-        guard isSessionUnlocked?(target) == true else { throw TaskIntentError.accountUnavailable }
+        guard allowsCompletion(in: target), isSessionUnlocked?(target) == true else {
+            throw TaskIntentError.accountUnavailable
+        }
     }
 
     /// An additional privacy check for entity pickers, independent of intent authentication.

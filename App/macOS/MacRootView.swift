@@ -231,7 +231,8 @@ struct MacShell: View {
                     selectedCount: selectedTasks.count,
                     focus: $focus,
                     whenRequest: whenRequest,
-                    shownTasks: shownTasks
+                    shownTasks: shownTasks,
+                    onOpenTask: showInInspector
                 )
                 .inspectorColumnWidth(min: 260, ideal: 320, max: 480)
                 .onGeometryChange(for: CGFloat.self) { proxy in
@@ -718,6 +719,10 @@ struct MacShell: View {
             select(.inbox)
         case .upcoming:
             select(.upcoming)
+        case let .list(place):
+            // The list of a tapped widget (issue #128), once it was looked up.
+            guard let navigation = serverNavigation, let accounts = serverAccounts else { return }
+            navigation.open(widgetList: place, in: lists, accounts: accounts) { select(.inbox) }
         case let .task(id):
             // The request was taken for this window's owner (issue #54), and the task is
             // read from this window's own repository.
