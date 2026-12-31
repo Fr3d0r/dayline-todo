@@ -1078,7 +1078,11 @@ struct MacTaskListColumn: View {
     private func taskRows(
         _ outline: [TaskTree.Row], tasks: [TaskItem], context: TaskRowContext, drops: MacRowDrops
     ) -> some DynamicViewContent {
-        ForEach(outline) { entry in
+        // The Move to… choices are the same for every row of the list, and each formats
+        // a weekday's date: worked out once for the list rather than per row, the work
+        // the Task menu's reorder is kept off the rows for (issue #390).
+        let targets = moveTargets(drops)
+        return ForEach(outline) { entry in
             let task = entry.task
             let heading = drops.heading(of: task)
             // Keep one list row per task. The ordering modifiers branch on the task's
@@ -1105,7 +1109,7 @@ struct MacTaskListColumn: View {
                 }
                 .macOrdering(
                     task, lists: lists, dayOrder: drops.dayOrder,
-                    heading: heading, targets: moveTargets(drops),
+                    heading: heading, targets: targets,
                     dragged: { lists.dragged(with: task, selection: selection, in: visibleRows) })
             }
             .tag(task.id)
