@@ -5,7 +5,7 @@ import sys
 import tempfile
 import unittest
 
-from change_scope import check_site_config, classify, plan
+from change_scope import approved_paths, check_site_config, classify, plan
 
 
 class ChangeScopeTests(unittest.TestCase):
@@ -38,6 +38,27 @@ class ChangeScopeTests(unittest.TestCase):
 
 class PlanTests(unittest.TestCase):
     path = b"Packages/OpenTodoKit/Sources/OpenTodoFeatures/Lists/SearchModel.swift"
+
+    def test_every_approved_path_exists_and_selects_its_suite(self):
+        from apple_plan import UI_SUITES
+        root = Path(__file__).resolve().parents[2]
+        # The workflow checkout omits Packages. Git still indexes the whole tree.
+        # Release checks also run in source archives without a Git directory.
+        tracked = None
+        if (root / ".git").exists():
+            tracked = set(subprocess.check_output(
+                ["git", "-c", f"safe.directory={root}", "ls-files", "-z"], cwd=root
+            ).split(b"\0"))
+        for path, suite in approved_paths().items():
+            with self.subTest(path=path):
+                if tracked is None:
+                    self.assertTrue((root / path.decode()).is_file())
+                else:
+                    self.assertTrue(path in tracked, f"Approved path is absent from Git: {path!r}")
+                self.assertIn(suite, UI_SUITES)
+                stats = b"1\t1\t" + path + b"\0"
+                self.assertEqual(plan("pull_request", [path], stats), ("Focused", False, "", suite))
+                self.assertEqual(plan("main_push", [path], stats)[0], "Full")
 
     def test_existing_small_feature_only(self):
         names = [self.path]

@@ -69,7 +69,7 @@ extension LiveRepository {
         let protection = UndoProtection(command, for: shown)
         let now = clock.now()
         let calendar = calendar
-        let result = try await store.write { tx -> (Command, [Command], UndoScope)? in
+        let result = try await store.write { tx -> LogEntry? in
             guard try !tx.hasWatchCommandReceipt(command.id) else { return nil }
             try protection.check(in: tx)
             let current = try WriteSafety.current(command.taskID, in: tx)
@@ -79,7 +79,8 @@ extension LiveRepository {
                 throw CommandError.taskNotFound(command.taskID)
             }
             let resolved = command.resolved(current: current)
-            let plan = try Self.plan(resolved, now: now, calendar: calendar, carry: .derive, in: tx)
+            let plan = try Self.plan(
+                resolved, now: now, calendar: calendar, carry: .derive, user: self.userID, in: tx)
             // Nobody can be asked here, so nothing is approved for a shared project.
             try EncryptedWriteGuard.check(resolved, ops: plan.ops, in: tx)
             let ops = try tx.applyLocalChange(
@@ -88,10 +89,11 @@ extension LiveRepository {
                     comments: plan.comments, ops: plan.ops, now: now))
             try WriteSafety.refreshReminderRows(touchedBy: plan.ops, except: resolved.reminderID, in: tx)
             try tx.saveWatchCommandReceipt(command.id, outcome: ops.isEmpty ? .nothingToSend : nil)
-            return (resolved, plan.carried, try UndoScope(of: resolved, in: tx))
+            return try plan.logEntry(for: resolved, in: tx)
         }
-        guard let (resolved, carried, scope) = result else { return false }
-        log[command.id] = LogEntry(command: keepingLoggedNotes(resolved), carried: carried, scope: scope)
+        guard var entry = result else { return false }
+        entry.command = keepingLoggedNotes(entry.command)
+        log[command.id] = entry
         await syncEngine.trigger(.localChange)
         return true
     }

@@ -96,6 +96,10 @@ public protocol LocalStore: Sendable {
     func reminderSnapshot() async throws -> ReminderSnapshot
     var reminderRevision: UInt64 { get }
     func reminderChanges() -> AsyncStream<Void>
+    /// Signals every commit from now on that changed a section of any project, which
+    /// ``reminderChanges()`` leaves out. Sends nothing at first; signals not taken yet count as
+    /// one. Nothing is read for it, and a read that starts after a signal sees its commit.
+    func sectionChanges() -> AsyncStream<Void>
     /// Every comment of a task, deleted ones included (a thread shows a placeholder for
     /// them), ordered by creation time and ID (issue #159). Empty for an unknown task.
     func commentsSnapshot(of taskID: TaskID) async throws -> [TaskComment]
@@ -278,6 +282,9 @@ public protocol LocalStoreTransaction {
     /// Every stored reminder of a task, deleted ones included, ordered by creation time
     /// and ID.
     func reminders(ofTask taskID: TaskID) throws -> [Reminder]
+    /// Every stored reminder that is not deleted, of every kind and also of a task that is not
+    /// here, in no particular order.
+    func liveReminders() throws -> [Reminder]
     /// The comment with `id`, deleted or not (issue #159).
     func comment(_ id: CommentID) throws -> TaskComment?
     /// Stored comments, including local drafts without confirmed registers.

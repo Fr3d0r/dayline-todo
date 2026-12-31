@@ -153,11 +153,15 @@ public struct SharedTodayState: Hashable, Sendable, Codable {
     /// or written (``SharedContainer/readState()``).
     var ownerID: String? { account?.id ?? withheldAccount?.id }
 
-    /// `true` when both show the same thing (only the snapshot's time may differ).
-    public func hasSameContent(as other: SharedTodayState) -> Bool {
+    /// Ignore the time within a day. Across account days even identical rows change the
+    /// widget's freshness, for instance when future tasks did not fit in the snapshot.
+    public func hasSameContent(as other: SharedTodayState, calendar: Calendar = .current) -> Bool {
         version == other.version && account == other.account && today.hasSameContent(as: other.today)
             && notCompletableTaskIDs == other.notCompletableTaskIDs && isWithheld == other.isWithheld
             && withheldAccount == other.withheldAccount
+            && (account == nil
+                || today.accountDay(today.generatedAt, in: calendar)
+                    == other.today.accountDay(other.today.generatedAt, in: calendar))
     }
 }
 
@@ -176,7 +180,8 @@ public struct ExtensionCommand: Hashable, Sendable, Codable, Identifiable {
         case complete(TaskID)
         /// Reopen a task completed in the widget, also when the app took that completion in
         /// already (audit G-3): only the task, as unchecking it in a list does, and only
-        /// while it was completed no later than ``ExtensionCommand/issuedAt``.
+        /// while it was completed by ``ExtensionCommand/issuedAt`` or still bears the completion
+        /// time named in ``ExtensionCommand/follows`` after a clock correction.
         case reopen(TaskID)
         /// Create a task in the Inbox. The task ID is generated in the extension, so a
         /// repeated intake finds the task it already created.
@@ -213,6 +218,11 @@ public struct ExtensionCommand: Hashable, Sendable, Codable, Identifiable {
     /// `nil` for almost every task, and in every file written before there was a mark: the app then
     /// never changes a task that has the ID of an earlier one.
     public var namesake: String?
+    /// For a completion or reopening: the change of the same row it was made after, when its time does
+    /// not say so because the clock was set back or both have the same time (``inOrder(_:)``).
+    /// `nil` for almost every one, and in every file written before there was a reference: these go by
+    /// their time alone. An earlier build ignores it.
+    public var follows: Reference?
 
     public init(
         id: CommandID = .generate(), accountID: String, action: Action, issuedAt: Date, source: Source,

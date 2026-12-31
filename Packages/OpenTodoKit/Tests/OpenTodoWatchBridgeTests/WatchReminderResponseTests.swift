@@ -11,7 +11,7 @@ struct WatchReminderResponseTests {
     @Test("The account on a mirrored notification must agree with the one in its user info")
     func mirroredAccount() {
         for prefix in ["opentodo.reminder.", "opentodo.snooze.", "opentodo.location.", "opentodo.followup."] {
-            let identifier = prefix + "a1/YQ==.item"
+            let identifier = prefix + "a1/YQ==.t1"
             let info = ["opentodo.taskID": "t1", "opentodo.accountID": "a"]
             func response(_ id: String, _ payload: [String: String], complete: Bool = false) -> WatchReminderResponse? {
                 WatchReminderResponse(
@@ -19,7 +19,7 @@ struct WatchReminderResponseTests {
                     isDefaultAction: !complete, userInfo: payload)
             }
             #expect(response(identifier, info) == .open(TaskID("t1")))
-            #expect(response(prefix + "item", info) == .open(TaskID("t1")))
+            #expect(response(prefix + "t1", info) == .open(TaskID("t1")))
             #expect(response(identifier, ["opentodo.taskID": "t1"]) == nil)
             #expect(response(prefix + "a1/YQ==.", info) == nil)
             #expect(response(prefix + "a1/YQ==.a1/Yg==.item", info) == nil)
@@ -29,6 +29,22 @@ struct WatchReminderResponseTests {
             let canComplete = prefix == "opentodo.reminder." || prefix == "opentodo.snooze."
             #expect(response(identifier, info, complete: true) == (canComplete ? .complete(TaskID("t1")) : nil))
         }
+    }
+
+    @Test(
+        "A mirrored reminder with a conflicting ID never opens or completes a task",
+        arguments: [
+            "opentodo.reminder.r.1.123", "opentodo.snooze.r.1", "opentodo.location.r.1.123",
+        ])
+    func reminderMismatch(identifier: String) {
+        func response(_ reminder: String, tap: Bool) -> WatchReminderResponse? {
+            WatchReminderResponse(
+                identifier: identifier, actionIdentifier: WatchReminderResponse.completeAction,
+                isDefaultAction: tap, userInfo: ["opentodo.taskID": "t1", "opentodo.reminderID": reminder])
+        }
+        #expect(response("r.1", tap: true) == .open("t1"))
+        #expect(response("r", tap: true) == nil)
+        #expect(response("r", tap: false) == nil)
     }
 
     private let info: [AnyHashable: Any] = ["opentodo.taskID": "t1", "opentodo.reminderID": "r"]

@@ -18,6 +18,9 @@ final class MacShownTasks {
     /// a removal take the same rows: both read Upcoming's outline for this set
     /// (``TaskLists/upcomingOutline(showingWaiting:)``), worked out once for both.
     var upcomingWaiting: Set<SectorPlan.Group> = []
+    /// Navigation within Filters & Labels must respect the same search and sheet requests as the window.
+    let listHandover = MacListHandover()
+    @ObservationIgnored var filtersRequest: MacListHandover.Request?
     /// The task the inspector shows, as it loaded.
     var inspected: TaskItem?
 

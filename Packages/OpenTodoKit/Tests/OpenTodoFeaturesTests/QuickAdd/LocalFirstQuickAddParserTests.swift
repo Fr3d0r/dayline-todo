@@ -41,6 +41,90 @@ struct LocalFirstQuickAddParserTests {
 
     // MARK: - Merging
 
+    @Test("The server confirms a deadline without dropping it or creating a due date")
+    func deadlineAfterPreview() async throws {
+        let line = "📬 do this thing by jan 21"
+        let day = CalendarDay(year: 2027, month: 1, day: 21)
+        let preview = try await Self.local.parse(line)
+        #expect(preview?.tokens.map(\.value) == [.deadline(day)])
+        let answer = QuickAddParseAnswer(
+            title: "📬 do this thing", fields: .init(deadline: day),
+            chips: [Self.chip("deadline", "by jan 21", in: line)])
+        let final = try await merged(line, answer)
+        #expect(final.tokens == preview?.tokens)
+        #expect(QuickAddLine.title(line, removing: final.tokens) == answer.title)
+    }
+
+    @Test(
+        "The time after a deadline stays in the title",
+        arguments: [
+            ("Call by Friday at 5pm", "Call at 5pm"),
+            ("Anrufen bis Freitag um 17 Uhr", "Anrufen um 17 Uhr"),
+            ("Call by Friday morning at 9", "Call morning at 9"),
+            ("Anrufen bis Freitag früh um 9", "Anrufen früh um 9"),
+        ])
+    func clockAfterDeadline(_ line: String, expected: String) async throws {
+        let result = try #require(try await Self.local.parse(line))
+        #expect(result.tokens.map(\.value) == [.deadline(CalendarDay(year: 2026, month: 12, day: 11))])
+        let title = QuickAddLine.title(line, removing: result.tokens)
+        #expect(title == expected)
+    }
+
+    @Test(
+        "A deadline with punctuation or a modifier never schedules today",
+        arguments: [
+            "Report by Friday, 5pm", "Bericht bis Freitag spätestens 17 Uhr",
+            "Report by Friday (5pm)", "Bericht bis Freitag - 17 Uhr", "Call by Friday, morning at 9",
+            "Report by Friday, please finish before 5pm",
+        ])
+    func trailingClock(_ line: String) async throws {
+        let result = try #require(try await Self.local.parse(line))
+        #expect(result.tokens.map(\.value) == [.deadline(CalendarDay(year: 2026, month: 12, day: 11))])
+        let combined = try await merged(line, QuickAddParseAnswer(title: line))
+        #expect(combined.tokens == result.tokens)
+    }
+
+    @Test(
+        "English and German deadline introductions belong to the deadline",
+        arguments: [
+            "bis zum 21. Januar", "bis spätestens Freitag", "by the 21st", "by the end of January",
+            "Deadline: Friday", "Frist: Freitag", "(bis Freitag)",
+        ])
+    func deadlineIntroductions(_ words: String) async throws {
+        let line = "Report " + words
+        let result = try #require(try await Self.local.parse(line))
+        #expect(result.tokens.map(\.option) == [.deadline])
+        #expect(QuickAddLine.title(line, removing: result.tokens) == "Report")
+    }
+
+    @Test(
+        "Ranges, alternatives and ambiguous series ends stay text",
+        arguments: [
+            "Urlaub vom 3.2. bis 5.2.", "Urlaub von Montag bis Freitag",
+            "Bericht bis Montag oder Dienstag", "Report by Monday or Tuesday", "Report by Monday by Tuesday",
+            "Training jeden Montag um 18 Uhr bis 31. März",
+        ])
+    func ambiguousDeadline(_ line: String) async throws {
+        let result = try await Self.local.parse(line)
+        #expect(result?.tokens.isEmpty != false)
+    }
+
+    @Test(
+        "A relative clock and the verb stop by still schedule the task",
+        arguments: ["Fertig bis in 2 Stunden", "Stop by tomorrow at 3pm"])
+    func ordinarySchedules(_ line: String) async throws {
+        let result = try #require(try await Self.local.parse(line))
+        #expect(Set(result.tokens.map(\.option)) == [.due])
+    }
+
+    @Test("A separate schedule keeps its own time before the deadline")
+    func scheduleAndDeadlineTimes() async throws {
+        let line = "Report tomorrow at 9 by Friday   at 5pm"
+        let result = try #require(try await Self.local.parse(line))
+        #expect(result.tokens.map(\.text) == ["tomorrow", "at 9", "by Friday"])
+        #expect(QuickAddLine.title(line, removing: result.tokens) == "Report at 5pm")
+    }
+
     @Test("Observed line 2 online: the server reads the time and the priority, the device adds `tom` and `#sap`")
     func observedLineOnline() async throws {
         let line = "parser test tom at 09:00 p1 #sap 30m"
@@ -90,7 +174,13 @@ struct LocalFirstQuickAddParserTests {
         let deadline = "Report deadline friday at 5pm"
         let chips = [Self.chip("deadline", "deadline friday", in: deadline)]
         let unmapped = try await merged(deadline, QuickAddParseAnswer(title: "Report at 5pm", chips: chips))
-        #expect(unmapped.tokens.map(\.text) == ["at 5pm"])
+        #expect(unmapped.tokens.isEmpty, "A clock after a deadline stays in the title")
+        let separate = "Report at 5pm deadline friday"
+        let partial = try await merged(
+            separate,
+            QuickAddParseAnswer(
+                title: "Report at 5pm", chips: [Self.chip("deadline", "deadline friday", in: separate)]))
+        #expect(partial.tokens.map(\.text) == ["at 5pm"])
 
         // A project the server matched stays, and the device's hint about that word goes.
         let project = "Call #nowhere"

@@ -29,21 +29,26 @@ and the sidebar.
 | Redo *action* | *Aktion* wiederholen | ⇧⌘Z | Does the undone change again. |
 | Copy | Kopieren | ⌘C | With the keyboard in the task list: copies the titles of the selected tasks as text, a line each. Also in the context menu. |
 | Delete | Löschen | ⌫ | With the keyboard in the task list: as Task › Delete. |
-| Find… | Suchen … | ⌘F | Puts the cursor in the toolbar's search field. |
+| Find… | Suchen … | ⌘F | Puts the cursor in the toolbar's search field. Return then moves the keyboard to the results; without a match it stays in the field. |
 | Command Palette… | Befehlspalette … | ⌘K | Search for tasks or schedule, prioritize or move the window’s selected tasks. |
 
 ## View (Darstellung)
 
 | Command (EN) | Befehl (DE) | Shortcut | What it does |
 |---|---|---|---|
-| Inbox | Eingang | ⌘1 | Shows the Inbox and puts the keyboard in the list. ⌘1 to ⌘4 also open a list that is hidden from the sidebar. |
+| Inbox | Eingang | ⌘1 | Shows the Inbox and puts the keyboard in the list. This and the lists below also open while the sidebar, or their row in it, is hidden. |
 | Today | Heute | ⌘2 | Shows Today (Overdue, the day's tasks, This Evening). |
 | Upcoming | Demnächst | ⌘3 | Shows Upcoming: the next seven days, then later days with tasks. |
 | Completed | Erledigt | ⌘4 | Shows every completed task, newest first, by the day it was completed. Show More (Mehr anzeigen) at the end lists 50 older ones at a time. |
+| Projects | Projekte | ⌘5 | Shows the project overview: ↑/↓ pick a project, Return opens it with the keyboard in its tasks. |
 | Switch Server | Server wechseln | – | Opens a server, or one of its workspaces, in all windows. The open one is checked. A server marked Sign In Again (Erneut anmelden) opens with its sign-in. |
 | Combined Lists | Kombinierte Listen | – | Opens the combined lists over this window. Dimmed when they are not available, for example while the open account is end-to-end encrypted. |
 | Favorites | Favoriten | – | Opens a pinned project on its own server, in the sidebar's groups. Dimmed without favorites. |
 | Workspaces | Arbeitsbereiche | – | Switches the workspace in all windows. The open one is checked. In place of Switch Server while one server with several workspaces is signed in. |
+| Assigned to me | Mir zugewiesen | – | Shows the open tasks assigned to you. In the menu only while a project is shared. |
+| Filters & Labels | Filter & Labels | – | Shows the workspace's filters and labels. |
+| Reporting | Berichte | – | Shows the reports. |
+| Trash | Papierkorb | – | Shows what was deleted and can be restored. |
 | Show Completed | Erledigte anzeigen | ⇧⌘H | Also lists the selected project's completed tasks below its open ones, with how many there are. Checked while on; kept for each project on this Mac. Dimmed when no project is selected. |
 | Show Inspector / Hide Inspector | Inspektor einblenden / Inspektor ausblenden | ⌥⌘I | Shows or hides the task's details on the right. |
 | Show Sidebar / Hide Sidebar | Seitenleiste einblenden / Seitenleiste ausblenden | ⌃⌘S | The system's sidebar toggle. |
@@ -53,7 +58,8 @@ and the sidebar.
 Switch Server, Combined Lists and Favorites are in the menu only while several servers are signed in,
 Workspaces only while the one server has several. They work with the sidebar hidden, and are dimmed
 while the account changes or a sheet covers the window. With one server and one workspace the menu has
-none of them.
+none of them. With Favorites available, pressing F in the open View menu selects Favorites before
+Filters & Labels. This also works in German (Favoriten before Filter & Labels).
 
 ## Task (Aufgabe)
 

@@ -15,7 +15,7 @@ import OpenTodoWatchBridge
 /// - **Completed in the widget:** a task with a queued completion stays in its place,
 ///   checked, until the app took the command in and wrote a new state without it, or the
 ///   day turned. Until then a tap reopens it
-///   (``WidgetCompletion/reopen(taskID:namesake:drawnFor:state:queued:at:id:)``). Tasks
+///   (``WidgetCompletion/reopen(taskID:namesake:completion:drawnFor:state:queued:at:id:)``). Tasks
 ///   completed elsewhere are not listed: the widget shows what is left to do.
 /// - **States:** ``Status/signedOut`` while the app says no account is signed in;
 ///   ``Status/notReady`` before the app wrote anything readable (never opened since the
@@ -63,10 +63,14 @@ public struct WidgetTodayContent: Hashable, Sendable {
         /// ``TodaySnapshot/Item/namesake``. The row's button carries it, so a tap is never taken for
         /// one on another task with the same ID (issue #81).
         public var namesake: String?
+        /// The queued completion that checks the row. Its button carries it: the app can have taken it
+        /// in by the time of the tap, and the clock can have been set back since.
+        public var completion: ExtensionCommand.Reference?
 
         public init(
             id: TaskID, title: String, due: Due?, deadline: CalendarDay?, isOverdue: Bool, isEvening: Bool,
-            priority: Int, isCompleted: Bool, canComplete: Bool, namesake: String? = nil
+            priority: Int, isCompleted: Bool, canComplete: Bool, namesake: String? = nil,
+            completion: ExtensionCommand.Reference? = nil
         ) {
             self.id = id
             self.title = title
@@ -78,6 +82,7 @@ public struct WidgetTodayContent: Hashable, Sendable {
             self.isCompleted = isCompleted
             self.canComplete = canComplete
             self.namesake = namesake
+            self.completion = completion
         }
     }
 
@@ -146,28 +151,60 @@ public struct WidgetTodayContent: Hashable, Sendable {
         }
         guard let account = state.account else { return WidgetTodayContent(status: .signedOut) }
         let context = state.today.dayContext(at: now, in: calendar)
-        let completed = WidgetCompletion.checked(by: queued, of: account.id)
+        let completed = WidgetCompletion.checks(by: queued, of: account.id)
         let completedEarlier = WidgetCompletion.checked(by: queued, of: account.id, before: context)
         let blocked = Set(state.notCompletableTaskIDs)
         let snapshot = state.today.rebucketed(now: now, calendar: calendar)
         let open = snapshot.items.filter {
             !$0.isCompleted && !completedEarlier.contains(ShownTask($0.id, namesake: $0.namesake))
         }
-        // The app's order is Overdue, Today, This Evening; after the day turned, rows that
-        // became overdue move up (stable within each group).
-        let ordered = open.filter(\.isOverdue) + open.filter { !$0.isOverdue && !$0.isInEvening }
-            + open.filter { !$0.isOverdue && $0.isInEvening }
+        // The app's order is Overdue, Today, This Evening. After the day turned, rows that became
+        // overdue move up, and each group is sorted again: a day's tasks join after the others.
+        let groups = [
+            open.filter(\.isOverdue), open.filter { !$0.isOverdue && !$0.isInEvening },
+            open.filter { !$0.isOverdue && $0.isInEvening },
+        ]
+        let ordered = groups.flatMap { sorted($0, today: context.today, calendar: calendar) }
         let rows = ordered.map { item in
-            Row(
+            let completion = completed[ShownTask(item.id, namesake: item.namesake)]
+            return Row(
                 id: item.id, title: item.title, due: item.due, deadline: item.deadline, isOverdue: item.isOverdue,
                 isEvening: item.isInEvening && !item.isOverdue, priority: item.priorityLevel,
-                isCompleted: completed.contains(ShownTask(item.id, namesake: item.namesake)),
-                canComplete: !blocked.contains(item.id), namesake: item.namesake)
+                isCompleted: completion != nil, canComplete: !blocked.contains(item.id), namesake: item.namesake,
+                completion: completion)
         }
         let openCount = rows.count { !$0.isCompleted } + snapshot.hiddenCount
         return WidgetTodayContent(
             status: .ready, account: account, rows: rows, openCount: openCount, updatedAt: state.today.generatedAt,
             freshness: state.today.freshness(now: now, calendar: calendar), dayStart: state.today.dayStart)
+    }
+
+    /// The rows of one group in the app's order (``TodayBucketing/buckets(for:now:calendar:)``): by day,
+    /// then time, all-day first, those without a due date last. A task that is overdue only by its
+    /// deadline counts by that. Rows that are equal in this stay in the order they came in: the app's
+    /// own position is not in the state.
+    private static func sorted(
+        _ items: [TodaySnapshot.Item], today: CalendarDay, calendar: Calendar
+    ) -> [TodaySnapshot.Item] {
+        let keyed = items.enumerated().map { index, item in
+            let due = item.due?.local(in: calendar)
+            let isByDeadline = item.isOverdue && !(due.map { $0.date < today } ?? false)
+            return (
+                day: isByDeadline ? item.deadline : due?.date, time: isByDeadline ? nil : due?.time, index: index,
+                item: item
+            )
+        }
+        return keyed.sorted { a, b in
+            if a.day != b.day {
+                guard let first = a.day, let second = b.day else { return a.day != nil }
+                return first < second
+            }
+            if a.time != b.time {
+                guard let first = a.time, let second = b.time else { return a.time == nil }
+                return first < second
+            }
+            return a.index < b.index
+        }.map(\.item)
     }
 
     /// The account's day at `now` (``dayStart``): the day the list is of, which a due line
@@ -232,10 +269,11 @@ public struct WidgetTodayContent: Hashable, Sendable {
 ///   reloads the widget, which it does whenever it writes a state.
 /// - **Withheld** (issue #81): the same, with a second entry where the number's day ends, which
 ///   shows none (``SharedWithheldAccount/TodayCount/validUntil``).
-/// - **Could not be read now** (before the first unlock after a restart, an I/O error): the
-///   state shows as not ready and the queue as nothing checked off, never as an empty list or
-///   a signed-out account, and the widget looks again after ``retryInterval``, at most that
-///   often while the problem lasts.
+/// - **Could not be read now** (before the first unlock after a restart, an I/O error), or whose
+///   it is could not be looked up (``SharedContainer/stateReadForTimeline()``): the state shows
+///   as not ready and the queue as nothing checked off, never as an empty list or a signed-out
+///   account, and the widget looks again after ``retryInterval``, at most that often while the
+///   problem lasts.
 public struct WidgetTodayTimeline: Hashable, Sendable {
     public struct Entry: Hashable, Sendable {
         public var date: Date
@@ -311,7 +349,7 @@ public struct WidgetTodayTimeline: Hashable, Sendable {
     /// completions only for an account's list. `nil` (no App Group) reads as nothing written.
     public static func read(from container: SharedContainer?, now: Date, calendar: Calendar) -> WidgetTodayTimeline {
         guard let container else { return make(state: .missing, completions: nil, now: now, calendar: calendar) }
-        let state = container.stateRead()
+        let state = container.stateReadForTimeline()
         var completions: SharedContainer.CompletionsRead?
         if case let .state(current) = state, current.account != nil {
             completions = container.queuedCompletions()
@@ -341,16 +379,24 @@ public enum WidgetCompletion {
     static func checked(
         by queued: [ExtensionCommand], of account: String, before day: DayContext? = nil
     ) -> Set<ShownTask> {
-        var checks: [ShownTask: Date] = [:]
+        let checks = checks(by: queued, of: account)
+        guard let day else { return Set(checks.keys) }
+        return Set(checks.lazy.filter { day.day(of: $0.value.issuedAt) < day.today }.map(\.key))
+    }
+
+    /// The rows of `account` that `queued` leaves checked off, each with the completion that does it.
+    static func checks(
+        by queued: [ExtensionCommand], of account: String
+    ) -> [ShownTask: ExtensionCommand.Reference] {
+        var checks: [ShownTask: ExtensionCommand.Reference] = [:]
         for command in queued where command.accountID == account {
             switch command.action {
-            case .complete: checks[command.shown] = command.issuedAt
+            case .complete: checks[command.shown] = ExtensionCommand.Reference(command)
             case .reopen: checks[command.shown] = nil
             case .create: continue
             }
         }
-        guard let day else { return Set(checks.keys) }
-        return Set(checks.lazy.filter { day.day(of: $0.value) < day.today }.map(\.key))
+        return checks
     }
 
     public enum Refusal: Error, Hashable, Sendable {
@@ -411,10 +457,16 @@ public enum WidgetCompletion {
     /// app's state and queue as they are now: take back the completions the app has not
     /// taken in yet and queue a reopen for the one it may have. Refused like a completion
     /// when another account is signed in now.
-    /// - Parameter namesake: of the row, as for ``command(taskID:namesake:drawnFor:state:at:id:)``.
+    ///
+    /// The reopen names the completion it takes back when its time is not after that one's
+    /// (``ExtensionCommand/follows``), so it counts also when the clock was set back in between.
+    /// - Parameters:
+    ///   - namesake: of the row, as for ``command(taskID:namesake:drawnFor:state:at:id:)``.
+    ///   - completion: what checked the row on screen (``WidgetTodayContent/Row/completion``), which the
+    ///     app may have taken in already; `nil` for a row drawn by an earlier build.
     public static func reopen(
-        taskID: String, namesake: String? = nil, drawnFor account: String?, state: SharedTodayState?,
-        queued: [ExtensionCommand],
+        taskID: String, namesake: String? = nil, completion: ExtensionCommand.Reference? = nil,
+        drawnFor account: String?, state: SharedTodayState?, queued: [ExtensionCommand],
         at date: Date, id: CommandID = .generate()
     ) -> Result<Reopening, Refusal> {
         guard let state, state.version == ExtensionSchema.version, let current = state.account else {
@@ -427,8 +479,10 @@ public enum WidgetCompletion {
         let withdrawn = queued.filter {
             $0.accountID == account && $0.source == .widget && $0.action == .complete(task) && $0.namesake == namesake
         }.map(\.id)
-        let command = ExtensionCommand(
-            id: id, accountID: account, action: .reopen(task), issuedAt: date, source: .widget, namesake: namesake)
+        var command = ExtensionCommand(
+            id: id, accountID: account, action: .reopen(task), issuedAt: date, source: .widget, namesake: namesake
+        ).placed(after: queued)
+        if command.follows == nil, let completion, date <= completion.issuedAt { command.follows = completion }
         return .success(Reopening(command: command, withdrawn: withdrawn))
     }
 }

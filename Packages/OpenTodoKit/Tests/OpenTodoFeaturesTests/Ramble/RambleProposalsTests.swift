@@ -88,6 +88,10 @@ struct RambleProposalsTests {
                     Expected(title: "Anna anrufen", due: .allDay(friday)),
                 ]
             ),
+            (
+                "Buy milk by Friday and call Anna by Monday",
+                [Expected(title: "Buy milk by Friday", due: nil), Expected(title: "call Anna by Monday", due: nil)]
+            ),
             ("Buy milk and bread tomorrow", [Expected(title: "Buy milk and bread", due: .allDay(thursday))]),
             ("Morgen Milch und Brot kaufen", [Expected(title: "Milch und Brot kaufen", due: .allDay(thursday))]),
         ])
@@ -166,6 +170,79 @@ struct RambleProposalsTests {
         let (list, _) = RambleProposals.proposals(
             from: [RambleProposedTask(title: "Buy seeds", source: note, project: name)], in: note, reading: reading)
         #expect(list.map(\.projectID) == [nil])
+    }
+
+    @Test("A project mentioned only by a different task cannot take this one")
+    func separateProjects() {
+        let note = "Buy seeds for the Garden project. Call the doctor tomorrow."
+        let result = RambleProposals.proposals(
+            from: [
+                RambleProposedTask(title: "Buy seeds", source: "Buy seeds for the Garden project", project: "Garden"),
+                RambleProposedTask(title: "Call the doctor", source: "Call the doctor tomorrow", project: "Garden"),
+            ], in: note, reading: reading)
+        #expect(result.list.map(\.projectID) == ["garden", nil])
+        #expect(result.leftOut == 0)
+    }
+
+    @Test(
+        "An explicit heading can name the project for several tasks",
+        arguments: [
+            ("Für das Projekt Garten: Samen kaufen, Rasen mähen.", "Garten", "Samen kaufen", "Rasen mähen", "garten"),
+            (
+                "Fürs Projekt Garten: um 14:30 Samen kaufen und Rasen mähen.", "Garten", "Samen kaufen", "Rasen mähen",
+                "garten"
+            ),
+            ("Three things for the Garden project: buy seeds and mow.", "Garden", "buy seeds", "mow", "garden"),
+            ("Website Relaunch: email Ben and call Anna.", "Website Relaunch", "email Ben", "call Anna", "relaunch"),
+        ])
+    func heading(note: String, name: String, first: String, second: String, id: String) {
+        let answers = [first, second].map { RambleProposedTask(title: $0, source: $0, project: name) }
+        let result = RambleProposals.proposals(from: answers, in: note, reading: reading)
+        #expect(result.list.map(\.projectID) == [ProjectID(id), ProjectID(id)])
+    }
+
+    @Test(
+        "A heading ends at a sentence, a new project or a line break",
+        arguments: [
+            "Not for the Garden project: Call Anna", "Project Garten, for the Garden project: Call Anna",
+            "Garden: buy seeds. Call Anna", "Garden: buy seeds\nCall Anna",
+            "Garden: buy seeds, Projekt Garten: Call Anna", "Garden tools: Call Anna",
+        ])
+    func unrelatedHeading(note: String) {
+        let answer = RambleProposedTask(title: "Call Anna", source: "Call Anna", project: "Garden")
+        let result = RambleProposals.proposals(from: [answer], in: note, reading: reading)
+        #expect(result.list.map(\.projectID) == [nil])
+    }
+
+    @Test("The same task under two different headings is kept twice")
+    func differentHeadings() {
+        let answers = ["Garten", "Website Relaunch"].map {
+            RambleProposedTask(title: "Plan", source: "Plan", project: $0)
+        }
+        let result = RambleProposals.proposals(
+            from: answers, in: "Projekt Garten: Plan. Website Relaunch: Plan.", reading: reading)
+        #expect(result.list.map(\.projectID) == ["garten", "relaunch"])
+    }
+
+    @Test("A repeated date already in the previous source does not extend it")
+    func repeatedDay() {
+        let note = "Anna morgen anrufen. Morgen Milch kaufen."
+        let answers = ["Anna morgen anrufen", "morgen", "Morgen Milch kaufen"].map {
+            RambleProposedTask(title: $0, source: $0)
+        }
+        let result = RambleProposals.proposals(from: answers, in: note, reading: reading)
+        #expect(result.list.map(\.source?.text) == ["Anna morgen anrufen", "Morgen Milch kaufen"])
+    }
+
+    @Test("Repeated words point at successive occurrences, even with different casing")
+    func repeatedSource() {
+        let note = "Call Anna, call Anna"
+        let result = RambleProposals.proposals(
+            from: [
+                RambleProposedTask(title: "Ask Anna about rent", source: "Call Anna"),
+                RambleProposedTask(title: "Ask Anna about keys", source: "Call Anna"),
+            ], in: note, reading: reading)
+        #expect(result.list.map(\.source?.text) == ["Call Anna", "call Anna"])
     }
 
     @Test("A day the model made a task of its own goes to the task before it")

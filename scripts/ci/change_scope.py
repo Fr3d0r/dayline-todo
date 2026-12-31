@@ -34,6 +34,32 @@ def ci_file(path):
                         b"scripts/ci/xcode-cloud-usage.test.mjs"))
 
 
+def approved_paths():
+    """Repository paths eligible for a focused PR run, with their UI suites."""
+    groups = {
+        "SearchTests": ["Search/SearchResults"],
+        "ProjectsTests": ["Projects/ProjectOutline", "Projects/ProjectSections"],
+        "QuickAddTests": ["QuickAdd/QuickAddRecognition", "QuickAdd/QuickAddEditor"],
+        "RepeatingTaskTests": ["Repeat/RepeatChoices"],
+        "TaskDetailTests": ["TaskDetail/TaskDetailChips", "TaskDetail/TaskDetailRows", "TaskDetail/TitleWhenSuggestion"],
+        "WhenPickerTests": ["When/WhenPlanner"],
+        "SettingsTests": ["Settings/FeedbackLinks"],
+        "RowActionsTests": ["RowActions/TaskRowActions"],
+    }
+    # Only existing suite files with explicit iPhone and Mac selections.
+    # Shared helpers and unknown test targets still need the full matrix.
+    from apple_plan import UI_SUITES
+    by_path = {f"Tests/OpenTodoUITests/{suite}.swift".encode(): suite for suite in UI_SUITES}
+    for suite, stems in groups.items():
+        for stem in stems:
+            by_path[f"Packages/OpenTodoKit/Sources/OpenTodoFeatures/{stem}.swift".encode()] = suite
+            by_path[f"Packages/OpenTodoKit/Tests/OpenTodoFeaturesTests/{stem}Tests.swift".encode()] = suite
+    # These two sources have no matching file named <stem>Tests.swift.
+    by_path[b"Packages/OpenTodoKit/Sources/OpenTodoFeatures/Lists/SearchModel.swift"] = "SearchTests"
+    by_path[b"Packages/OpenTodoKit/Sources/OpenTodoFeatures/When/WhenChoice.swift"] = "WhenPickerTests"
+    return by_path
+
+
 def bounded_focus(paths, stats):
     """Only approved existing files, up to three suites and 100 changed lines."""
     paths = [path for path in paths if not companion_doc(path)]
@@ -45,25 +71,7 @@ def bounded_focus(paths, stats):
         return ""
     if sum(int(a) + int(d) for a, d, _ in rows) > 100:
         return ""
-    groups = {
-        "SearchTests": ["Search/SearchResults", "Lists/SearchModel"],
-        "ProjectsTests": ["Projects/ProjectOutline", "Projects/ProjectSections"],
-        "QuickAddTests": ["QuickAdd/QuickAddRecognition", "QuickAdd/QuickAddEditor", "QuickAdd/FallbackQuickAddParser"],
-        "RepeatingTaskTests": ["Repeat/RepeatChoices"],
-        "TaskDetailTests": ["TaskDetail/TaskDetailChips", "TaskDetail/TaskDetailRows", "TaskDetail/TitleWhenSuggestion"],
-        "WhenPickerTests": ["When/WhenPlanner", "When/WhenChoice"],
-        "SettingsTests": ["Settings/FeedbackLinks"],
-        "RowActionsTests": ["RowActions/TaskRowActions"],
-    }
-    # Only existing suite files with explicit iPhone and Mac selections.
-    # Shared helpers and unknown test targets still need the full matrix.
-    from apple_plan import UI_SUITES
-    by_path = {f"Tests/OpenTodoUITests/{suite}.swift".encode(): suite for suite in UI_SUITES}
-    for suite, stems in groups.items():
-        allowed = {f"Packages/OpenTodoKit/{root}/{stem}{suffix}.swift".encode()
-                   for stem in stems for root, suffix in (("Sources/OpenTodoFeatures", ""),
-                                                        ("Tests/OpenTodoFeaturesTests", "Tests"))}
-        by_path.update(dict.fromkeys(allowed, suite))
+    by_path = approved_paths()
     if not all(path in by_path for path in paths):
         return ""
     suites = sorted({by_path[path] for path in paths})

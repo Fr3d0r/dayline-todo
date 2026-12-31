@@ -43,7 +43,7 @@ One rule covers pending snoozes and those remembered for a closed account. Befor
 | Time Sensitive turned on or off | Written again, at the same time |
 | Task can't be read on this device | Kept as it is. Its state is unknown, so the user's choice counts |
 
-The snooze buttons follow the same rule. If the reminder was moved, dismissed or deleted since its notification appeared, no snooze is scheduled.
+The snooze buttons follow the same rule. If the reminder was moved, dismissed or deleted since its notification appeared, no snooze is scheduled. Dismissing a reminder leaves the occurrence open. Complete still works from a delivered notification if the repeating task and the firing time still match.
 
 The time counts from the button, not from the moment the app has read the task. Snoozing at 23:59 with Tomorrow Morning means the next morning, even if the account opens or the task is read after midnight. If that takes longer than the snooze itself, the notification shows at once.
 
@@ -52,6 +52,8 @@ There is one snooze per reminder. If the system delivers a button again, also af
 A snooze whose time has come is not written again, because the system would show it twice.
 
 ## Notification identifiers across accounts
+
+When a mirrored notification or a location alert includes a reminder ID in its payload, it must match the one in its identifier. A time or location identifier ends with the firing time. The preceding ID can itself contain dots. A snooze identifier ends with the reminder ID.
 
 Two servers can issue the same task and reminder IDs. For system notifications
 the app adds `a1/<account>.` after the prefix for the notification kind.
@@ -69,7 +71,7 @@ identifier. The scheduler uses the old identifier to replace or remove
 that request until it can be renamed. It verifies the owner before doing
 so. Downgrading can lose the snoozes with new identifiers.
 
-Already delivered notifications keep their old identifiers. The account in a new identifier must agree with the owner in the notification, including on the Watch. A response for an account that has been removed cannot act on another account’s task.
+Already delivered notifications keep their old identifiers. The account in a new identifier must agree with the owner in the notification, including on the Watch. For follow-ups and team notifications, the task ID in the identifier must also match the one in the payload. This includes follow-ups mirrored to the Watch and older identifiers without an account prefix. A response for an account that has been removed cannot act on another account’s task.
 
 ## Snoozes and switching accounts
 
@@ -139,7 +141,7 @@ Before the account's day start, tomorrow is the calendar's today. With a day sta
 ## From the button to the change
 
 1. The device unlocks and the app opens. Nothing has been written.
-2. The app checks that the account that scheduled the notification is open and that the reminder still fires at the notification's time. If the move no longer fits, the task opens instead.
+2. The app checks that the account that scheduled the notification is open and that the reminder still fires at the notification's time. If the move no longer fits, the task opens instead. Dismissing this firing on another device stops the move once that change syncs, even if the question is open. Dismissing an earlier firing does not affect a later one.
 3. The window in front asks, with the task's title and the new due date. The question waits while Settings, Quick Add or another tracked sheet is open. The title appears only inside the app, never on the button.
 4. On confirmation the app reads the task again. If its due date, title, project, reminder or the account's tomorrow has changed, nothing is written and the app says so.
 5. The change goes through the same command as Tomorrow in the When picker. It keeps the time and time zone, works offline and has the usual Undo.

@@ -206,6 +206,31 @@ public final class ProjectSectionsModel {
         return outline
     }
 
+    /// The tasks of `item`, one of ``sections``, by the heading Move Up and Move Down keep them
+    /// in, for all rows on screen. The same value until these tasks change: a change under one
+    /// heading leaves the rows of the others as they are.
+    public func headingOrders(of item: ProjectSectionItem) -> HeadingOrders {
+        // Read also when the value is there, so that whoever asks follows the rows.
+        let layout = layout
+        if storedHeadingOrders.layout != layoutBuilds {
+            // Look up each cached order once, even when the project has hundreds of sections.
+            var unchanged: [SectionID?: HeadingOrders] = [:]
+            for item in layout.sections {
+                let id = item.section?.id
+                if let orders = storedHeadingOrders.orders[id], item.tasks == orders.all.rows {
+                    unchanged[id] = orders
+                }
+            }
+            storedHeadingOrders = (layoutBuilds, unchanged)
+        }
+        let section = item.section?.id
+        if let orders = storedHeadingOrders.orders[section] { return orders }
+        let orders = HeadingOrders(layout.sections.first { $0.section?.id == section }?.tasks ?? [])
+        storedHeadingOrders.orders[section] = orders
+        headingOrderBuilds += 1
+        return orders
+    }
+
     // MARK: - Once per state
 
     /// What the order of the tasks depends on. Today's date is not part of it: the date order
@@ -248,11 +273,15 @@ public final class ProjectSectionsModel {
     @ObservationIgnored private var groupsRevision = 0
     @ObservationIgnored private var storedLayout: Layout?
     @ObservationIgnored private var storedOutline: (key: OutlineKey, tree: TaskTree, outline: DayOutline<SectionID?>)?
+    /// ``headingOrders(of:)`` of the headings asked for, in the layout that ``layoutBuilds`` names.
+    @ObservationIgnored private var storedHeadingOrders: (layout: Int, orders: [SectionID?: HeadingOrders]) = (0, [:])
     /// How often the headings were sorted. It names the stored layout, and the tests check
     /// that reading builds nothing.
     @ObservationIgnored private(set) var layoutBuilds = 0
     /// For tests: how often ``outline(in:)`` was worked out.
     @ObservationIgnored private(set) var outlineBuilds = 0
+    /// For tests: how often ``headingOrders(of:)`` was worked out.
+    @ObservationIgnored private(set) var headingOrderBuilds = 0
 
     /// One value per state. A single one is kept: a new state replaces it, and it goes away
     /// with the model, which belongs to one project of one repository in one window.

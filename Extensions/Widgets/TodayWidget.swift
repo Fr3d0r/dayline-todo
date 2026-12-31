@@ -152,6 +152,9 @@ struct TodayWidgetView: View {
                 }
             }
         }
+        // The extension has no accent colour of its own, so the tint was the system's blue. The one
+        // chosen in the app's settings stays in the app: the widget has the default, Iris.
+        .tint(AccentColorChoice.default.textDynamicColor)
         .widgetURL(entry.content.link.url)
         .containerBackground(.background, for: .widget)
     }
@@ -179,50 +182,3 @@ struct TodayWidgetView: View {
         }
     }
 }
-
-#if os(iOS)
-/// The Lock Screen: Today's count, or that of the list the widget is set to, and the first open task.
-private struct TodayAccessoryView: View {
-    let content: WidgetTodayContent
-    let date: Date
-
-    @Environment(\.locale) private var locale
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 1) {
-            HStack(spacing: 4) {
-                Image(systemName: content.source.symbolName)
-                TodayWidgetName(source: content.source)
-                    .lineLimit(content.source == .today ? nil : 1)
-                    // A list's own name hides with private content, "Today" never does.
-                    .privacySensitive(content.source != .today)
-                if let count = content.shownCount {
-                    Text(count, format: .number)
-                        .layoutPriority(1)
-                        .privacySensitive(content.status == .withheld)
-                }
-            }
-            .font(.headline)
-            .widgetAccentable()
-            switch content.status {
-            case .ready:
-                // Three lines in all: the age takes one of the title's.
-                if let first = content.rows.first(where: { !$0.isCompleted }) {
-                    Text(taskTitle: first.title, locale: locale)
-                        .lineLimit(content.freshness == .current ? 2 : 1)
-                        .privacySensitive()
-                } else if content.freshness != .outdated {
-                    Text(verbatim: content.source.emptyTitle(locale: locale))
-                        .lineLimit(content.freshness == .current ? 2 : 1)
-                }
-                TodayWidgetAge(content: content, date: date)
-            // Withheld too (issue #81): an account is signed in, but its tasks stay in the app.
-            case .signedOut, .withheld, .notReady, .otherAccount, .gone:
-                Text(verbatim: content.message() ?? "")
-                    .lineLimit(2)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-#endif

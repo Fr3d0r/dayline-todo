@@ -686,6 +686,7 @@ public final class QuickAddModel {
                 // A rule needs a due date.
                 draft.keepWordsAsText(for: .recurrence)
                 draft.recurrence = nil
+            case .deadline: draft.deadline = nil
             case .priority: draft.priority = TaskItem.defaultPriority
             case .project:
                 draft.projectID = nil
@@ -700,6 +701,27 @@ public final class QuickAddModel {
                 }
             }
         }
+    }
+
+    /// Replacing a recognised deadline consumes its old words, just as saving would. So does
+    /// picking the recognised day itself: left to its words, a server answer that is still on
+    /// its way could change or remove the day the user just chose.
+    /// Removing the deadline keeps them as plain text, like the chip’s clear action.
+    public func setDeadline(_ day: CalendarDay?) {
+        // A late picker callback cannot change the task already being written. Leave the line
+        // alone so only actual typing can start the next draft.
+        guard !isSaving, day != draft.deadline || isRecognised(.deadline) else { return }
+        guard let day else {
+            clear(.deadline)
+            return
+        }
+        let line = QuickAddLine.title(title, removing: draft.tokens(for: .deadline))
+        choseByHand(.deadline)
+        edit {
+            $0.keepWordsAsText(for: .deadline)
+            $0.deadline = day
+        }
+        title = line
     }
 
     /// Sets an all-day due date on `day`, or removes the due date (`nil`).
@@ -2603,6 +2625,7 @@ public final class QuickAddModel {
                 case let .due(due):
                     draft.due = due
                     if draft.start == .someday { draft.start = nil }
+                case let .deadline(day): draft.deadline = day
                 case let .priority(level): draft.priority = min(max(level, 1), TaskItem.defaultPriority)
                 case let .project(id): draft.projectID = id
                 case let .label(id, _):
