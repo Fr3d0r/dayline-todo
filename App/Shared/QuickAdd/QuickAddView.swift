@@ -59,6 +59,7 @@ struct QuickAddView: View {
     /// Whether focus may still be asked for again (``QuickAddTitleFocus``, issue #191).
     @State private var titleFocus = QuickAddTitleFocus()
     @State private var isPickingDate = false
+    @State private var isPickingDeadline = false
     /// The Repeat chip's Custom… editor (issue #312).
     @State private var isEditingCustomRepeat = false
     /// "Discard the earlier draft?" (issue #39).
@@ -113,15 +114,15 @@ struct QuickAddView: View {
                     guard !Task.isCancelled else { return }
                     let retries = titleFocus.shouldRetry(
                         isFocused: isTitleFocused,
-                        isShowingOtherUI: model.isConfirmingDiscard || isPickingDate || isEditingCustomRepeat
-                            || isConfirmingEarlierDiscard)
+                        isShowingOtherUI: model.isConfirmingDiscard || isPickingDate || isPickingDeadline
+                            || isEditingCustomRepeat || isConfirmingEarlierDiscard)
                     if titleFocus.isSettled { return }
                     if retries { isTitleFocused = true }
                 }
             }
             // For Instruments and the performance tests: typed text arrives from here on.
             .onChange(of: isTitleFocused) { _, isFocused in
-                if isFocused { QuickAddSignpost.finished() }
+                if isFocused { QuickAddSignpost.shared.finished(.focused) }
             }
             .onChange(of: recognitionMode) { _, _ in model.recognitionPreferenceChanged() }
             .onChange(of: recognitionEnabled, initial: true) { _, _ in model.recognitionPreferenceChanged() }
@@ -143,6 +144,7 @@ struct QuickAddView: View {
                 AccessibilityNotification.Announcement(announcement).post()
             }
             .sensoryFeedback(.selection, trigger: model.due) { _, _ in haptics }
+            .sensoryFeedback(.selection, trigger: model.draft.deadline) { _, _ in haptics }
             .sensoryFeedback(.selection, trigger: model.priority) { _, _ in haptics }
             .sensoryFeedback(.selection, trigger: model.projectID) { _, _ in haptics }
             .sensoryFeedback(.selection, trigger: model.recurrence) { _, _ in haptics }
@@ -1066,6 +1068,9 @@ struct QuickAddView: View {
             : AnyLayout(QuickAddChipLayout(spacing: 8))
         return layout {
             dateChip
+            if let deadline = model.draft.deadline {
+                deadlineChip(deadline)
+            }
             priorityChip
             repeatChip
             if model.isRecognised(.project) {
@@ -1079,6 +1084,23 @@ struct QuickAddView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        // The Deadline chip can go while its picker is open: No Deadline removes it, and so
+        // does a server answer that reads the words otherwise.
+        #if os(iOS)
+        // On all chips, so the picker stays open then and gives the keyboard back.
+        .sheet(
+            isPresented: $isPickingDeadline, onDismiss: { isTitleFocused = true },
+            content: {
+                TaskDetailDeadlineSheet(deadline: model.draft.deadline, onPick: pickDeadline) {
+                    isPickingDeadline = false
+                }
+            })
+        #else
+        // The popover goes with its chip. It must not open by itself with the next deadline.
+        .onChange(of: model.draft.deadline == nil) { _, isGone in
+            if isGone { isPickingDeadline = false }
+        }
+        #endif
     }
 
     /// A chip (``Chip`` of the design system, shared with the task detail, issue #318): a
@@ -1104,6 +1126,9 @@ struct QuickAddView: View {
             return Text("Keep “\(words)” as text", tableName: "QuickAdd")
         }
         switch option {
+        case .deadline:
+            let name = String(localized: "Deadline", table: "TaskDetail", locale: locale)
+            return Text("Remove \(name)", tableName: "TaskDetail")
         case .due: return Text("Remove due date", tableName: "QuickAdd")
         case .priority: return Text("Remove priority", tableName: "QuickAdd")
         case .project: return Text("Remove project", tableName: "QuickAdd")
@@ -1185,6 +1210,38 @@ struct QuickAddView: View {
         if model.isSomeday { return WhenChoice.someday.symbolName }
         if model.evening { return WhenChoice.thisEvening.symbolName }
         return "calendar"
+    }
+
+    private func deadlineChip(_ day: CalendarDay) -> some View {
+        let date = DuePresentation(due: .allDay(day), now: model.dayNow, calendar: calendar, locale: locale).text
+        return chip(clearing: .deadline, tint: accent.dynamicColor) {
+            Button {
+                isPickingDeadline = true
+            } label: {
+                chipLabel(
+                    Text("Deadline \(date)", tableName: "Timeline"),
+                    symbol: DeadlinePresentation.symbolName, symbolStyle: .accentText)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text("Deadline \(date)", tableName: "Timeline"))
+            .accessibilityHint(
+                model.recognisedWords(for: .deadline) == nil
+                    ? Text("Opens the deadline picker", tableName: "TaskDetail")
+                    : recognisedHint(.deadline)
+            )
+            .accessibilityActions { clearActionButton(.deadline) }
+            .accessibilityIdentifier("quick-add-deadline")
+            #if os(macOS)
+            .popover(isPresented: $isPickingDeadline, arrowEdge: .bottom) {
+                DeadlinePopover(deadline: day, onPick: pickDeadline)
+            }
+            #endif
+        }
+    }
+
+    private func pickDeadline(_ day: CalendarDay?) {
+        isPickingDeadline = false
+        model.setDeadline(day)
     }
 
     private var priorityChip: some View {

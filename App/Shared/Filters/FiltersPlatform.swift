@@ -13,6 +13,20 @@ struct FilterRowCommands {
     let complete: (TaskID) -> (() -> Void)?
 }
 
+/// The row of the Mac's overview the arrow keys are on; Return opens it, as in the project
+/// overview. A click opens a row at once, on every platform.
+struct FiltersHighlight {
+    let row: Binding<FiltersDestination?>
+    /// The rows shown, without those the search field hides.
+    let shown: [FiltersDestination]
+    let open: (FiltersDestination) -> Void
+
+    /// What Return opens: never a row that isn't shown any more.
+    var target: FiltersDestination? {
+        row.wrappedValue.flatMap { shown.contains($0) ? $0 : nil }
+    }
+}
+
 #if os(macOS)
 /// The Mac window's task list, which a filter's or label's tasks are (audit F-1): its
 /// selection, which the inspector and the Task menu act on, its place in the keyboard's
@@ -27,11 +41,42 @@ struct FiltersWindowList {
     func show(_ rows: [TaskItem]) {
         if shown.filterRows != rows { shown.filterRows = rows }
     }
+
+    /// A filter or label opens, or Back leaves it: the page's list goes away, and the keyboard
+    /// with it. The next page's list takes it. The keyboard stays where it is outside the list,
+    /// such as in the sidebar or a search field.
+    @MainActor
+    func keepsKeyboardInNextList() {
+        guard shown.listHandover.isInList(focus.wrappedValue) else {
+            closed()
+            return
+        }
+        shown.listHandover.begin()
+        shown.filtersRequest = shown.listHandover.request
+    }
+
+    /// The new list may appear while SwiftUI still considers its predecessor focused. Keep
+    /// the request alive until AppKit has moved the keyboard or the user has gone elsewhere.
+    @MainActor
+    func listAppeared() {
+        shown.listHandover.ask(shown.filtersRequest, focus: focus)
+    }
+
+    /// Leave a newer request from the window alone when this page disappears.
+    @MainActor
+    func closed() {
+        if let request = shown.filtersRequest, request == shown.listHandover.request {
+            shown.listHandover.end()
+        }
+        shown.filtersRequest = nil
+    }
 }
 #else
 /// The iPhone and the iPad select a filter's tasks as every list's (``SelectableTaskList``).
 struct FiltersWindowList {
     func show(_ rows: [TaskItem]) {}
+    func keepsKeyboardInNextList() {}
+    func closed() {}
 }
 #endif
 
@@ -48,6 +93,8 @@ struct FiltersScaffold<Rows: View>: View {
     var commands: FilterRowCommands?
     /// The Mac window's list the rows are (audit F-1); `nil` keeps `selection`.
     var window: FiltersWindowList?
+    /// The overview's highlighted row on the Mac.
+    var highlight: FiltersHighlight?
     @ViewBuilder let rows: () -> Rows
 
     #if os(iOS)
@@ -80,12 +127,30 @@ struct FiltersScaffold<Rows: View>: View {
             VStack(spacing: 0) {
                 banners
                 if isNavigation {
-                    List { rows() }
-                        .accessibilityIdentifier(FiltersIdentifiers.overview)
+                    overview
                 } else {
                     taskList
                 }
             }
+        }
+    }
+
+    /// The filters and labels: the window's list too, for View › Filters & Labels and Tab.
+    /// ↑ and ↓ move through them and Return opens one, as in the project overview.
+    @ViewBuilder
+    private var overview: some View {
+        let list = List(selection: highlight?.row ?? .constant(nil)) { rows() }
+            .onKeyPress(.return) {
+                guard let highlight, let target = highlight.target else { return .ignored }
+                highlight.open(target)
+                return .handled
+            }
+            .accessibilityIdentifier(FiltersIdentifiers.overview)
+        if let window {
+            list.focused(window.focus, equals: .list)
+                .onAppear { window.listAppeared() }
+        } else {
+            list
         }
     }
 
@@ -96,6 +161,7 @@ struct FiltersScaffold<Rows: View>: View {
             // The window's list, as Today's or a project's (audit F-1).
             rowList(selection: window.selection)
                 .focused(window.focus, equals: .list)
+                .onAppear { window.listAppeared() }
         } else {
             rowList(selection: selection)
         }

@@ -4,7 +4,7 @@ import re
 
 # The separate Roadmap page check covers the generator and its tests.
 STATIC_FILES = {
-    b"README.md", b".github/FUNDING.yml", b"wrangler.jsonc",
+    b"README.md", b"AGENTS.md", b".github/FUNDING.yml", b"wrangler.jsonc",
     b"scripts/release/roadmap.py", b"scripts/release/test_roadmap.py",
 }
 TESTER_TEXT = re.compile(rb"TestFlight/(?:WhatToTest|known-limits)\.[a-zA-Z0-9-]+\.txt")
@@ -38,7 +38,7 @@ def focus_map(extended):
     groups = {
         "SearchTests": ["Search/SearchResults", "Lists/SearchModel"],
         "ProjectsTests": ["Projects/ProjectOutline", "Projects/ProjectSections"],
-        "QuickAddTests": ["QuickAdd/QuickAddRecognition", "QuickAdd/QuickAddEditor", "QuickAdd/FallbackQuickAddParser"],
+        "QuickAddTests": ["QuickAdd/QuickAddRecognition", "QuickAdd/QuickAddEditor"],
         "RepeatingTaskTests": ["Repeat/RepeatChoices"],
         "TaskDetailTests": ["TaskDetail/TaskDetailChips", "TaskDetail/TaskDetailRows", "TaskDetail/TitleWhenSuggestion"],
         "WhenPickerTests": ["When/WhenPlanner", "When/WhenChoice"],
@@ -58,10 +58,11 @@ def focus_map(extended):
     from apple_plan import UI_SUITES
     by_path = {f"Tests/OpenTodoUITests/{suite}.swift".encode(): suite for suite in UI_SUITES}
     for suite, stems in groups.items():
-        allowed = {f"Packages/OpenTodoKit/{root}/{stem}{suffix}.swift".encode()
-                   for stem in stems for root, suffix in (("Sources/OpenTodoFeatures", ""),
-                                                        ("Tests/OpenTodoFeaturesTests", "Tests"))}
-        by_path.update(dict.fromkeys(allowed, suite))
+        for stem in stems:
+            by_path[f"Packages/OpenTodoKit/Sources/OpenTodoFeatures/{stem}.swift".encode()] = suite
+            # These sources have no corresponding <stem>Tests.swift file.
+            if stem not in {"Lists/SearchModel", "When/WhenChoice", "Projects/ProjectsOverviewModel"}:
+                by_path[f"Packages/OpenTodoKit/Tests/OpenTodoFeaturesTests/{stem}Tests.swift".encode()] = suite
     return by_path
 
 
@@ -115,7 +116,7 @@ def plan(event, paths, stats=b"", draft=False, *, extended=False):
     if not code:
         return "Content", text, "", ""
     if any(ci_file(p) for p in paths) and all(
-            ci_file(p) or companion_doc(p) or p == b"CONTRIBUTING.md" for p in paths):
+            ci_file(p) or companion_doc(p) or p in (b"CONTRIBUTING.md", b"AGENTS.md") for p in paths):
         return "CI", False, "", ""
     if event == "main_push":
         return "Full", text, "", ""

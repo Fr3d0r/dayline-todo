@@ -122,6 +122,94 @@ struct TodayWidgetLayoutTests {
         #expect(both > max(small, close))
     }
 
+    @Test("The medium widget still shows a task with accessibility text")
+    func mediumShowsTask() throws {
+        #expect(try shownRows(.medium, .standard, at: .accessibility2) >= 1)
+    }
+
+    @Test("An outdated list with no rows does not promise zero open tasks")
+    func outdatedCount() {
+        let old = WidgetTodayContent(status: .ready, freshness: .outdated)
+        #expect(old.headingCount == nil)
+        #expect(WidgetTodayContent(status: .ready).headingCount == 0)
+    }
+
+    @Test("A previous day's date remains visible at the largest text size")
+    func mediumAge() throws {
+        let fixture = ScreenFixture()
+        let rows = fixture.todayWidgetRows()
+        for listed in [[], rows] {
+            func picture(daysAgo: Int) throws -> Data {
+                let content = WidgetTodayContent(
+                    status: .ready, rows: listed, openCount: listed.count,
+                    updatedAt: Fixtures.referenceDate.addingTimeInterval(-86_400 * Double(daysAgo)),
+                    freshness: .earlierDay)
+                return try render(content, size: .medium, fixture: fixture)
+            }
+            // Only the update date changes. A header alone would yield identical images.
+            let yesterday = try picture(daysAgo: 1)
+            let earlier = try picture(daysAgo: 2)
+            #expect(yesterday != earlier)
+        }
+    }
+
+    private func render(
+        _ content: WidgetTodayContent, size: TodayWidgetSize, fixture: ScreenFixture, privacy: Bool = false
+    ) throws -> Data {
+        let room = size.contentSize
+        let view = TodayWidgetContentView(
+            content: content, date: Fixtures.referenceDate, size: size, bundle: try ScreenFixture.widgetStrings(),
+            calendar: fixture.calendar
+        ) { _, circle in circle }
+        .frame(width: room.width, height: room.height)
+        .dynamicTypeSize(.accessibility5)
+        .redacted(reason: privacy ? .privacy : [])
+        .padding(TodayWidgetSize.margin)
+        .background(.white)
+        .environment(\.colorScheme, .light)
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 2
+        return try #require(renderer.uiImage?.pngData())
+    }
+
+    @Test("A private widget hides the encrypted count at the largest text size")
+    func privateWidgets() throws {
+        let fixture = ScreenFixture()
+        func countImage(_ number: Int, privacy: Bool) throws -> Data {
+            try render(
+                WidgetTodayContent(status: .withheld, withheldCount: number),
+                size: .small, fixture: fixture, privacy: privacy)
+        }
+        let visible = try countImage(12, privacy: false)
+        let hidden = try countImage(12, privacy: true)
+        let otherHidden = try countImage(13, privacy: true)
+        #expect(visible != hidden)
+        #expect(hidden == otherHidden)
+
+        // A completed task beyond the displayed rows would change the "more" footer.
+        // At AX5 that footer overlaps the privacy bars, so it must stay out of the picture.
+        var list = WidgetTodayContent(status: .ready, rows: fixture.todayWidgetRows(), openCount: 112)
+        let before = try render(list, size: .large, fixture: fixture, privacy: true)
+        list.rows[list.rows.count - 1].isCompleted.toggle()
+        let after = try render(list, size: .large, fixture: fixture, privacy: true)
+        #expect(before == after)
+    }
+
+    @Test("The date of an earlier list fits the Lock Screen at larger text sizes")
+    func lockScreenAge() {
+        let task = WidgetTodayContent.Row(
+            id: TaskID("one"), title: "Pay the electricity bill", due: nil, deadline: nil, isOverdue: false,
+            isEvening: false, priority: TaskItem.defaultPriority, isCompleted: false, canComplete: true)
+        let date = Fixtures.referenceDate
+        let content = WidgetTodayContent(
+            status: .ready, rows: [task], openCount: 1,
+            updatedAt: date.addingTimeInterval(-86_400), freshness: .earlierDay)
+        let room = CGSize(width: 160, height: 60)
+        let view = TodayAccessoryView(content: content, date: date).dynamicTypeSize(.accessibility2)
+        let needed = UIHostingController(rootView: view).sizeThatFits(in: room)
+        #expect(needed.height <= room.height + 0.5)
+    }
+
     @Test("Larger text on the device makes the small text larger too", arguments: TodayWidgetSize.allCases)
     func followsDynamicType(_ size: TodayWidgetSize) throws {
         let style = TodayWidgetStyle(textSize: .small, rowSpacing: .compact)

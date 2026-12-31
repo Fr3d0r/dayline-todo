@@ -172,6 +172,20 @@ public struct SharedContainer: Hashable, Sendable {
 
     /// The Today state, telling a state that cannot be read now from none (audit R7).
     public func stateRead() -> StateRead {
+        stateRead(unverified: { .state($0) })
+    }
+
+    /// ``stateRead()`` for a timeline. While the records of signed-out and withheld accounts can't be
+    /// read, nobody can say whose list this is, and nothing of it is shown either way. But a timeline
+    /// that says "signed out" or "withheld" is only made again when the app writes a new state, and
+    /// the app has none to write: so this is ``StateRead/unavailable``, which is looked at again.
+    func stateReadForTimeline() -> StateRead {
+        stateRead(unverified: { _ in .unavailable })
+    }
+
+    /// - Parameter unverified: the answer while a record can't be read now, from the state that shows
+    ///   nothing of the account.
+    private func stateRead(unverified: (SharedTodayState) -> StateRead) -> StateRead {
         let data: Data
         do {
             data = try Data(contentsOf: stateFile)
@@ -181,9 +195,21 @@ public struct SharedContainer: Hashable, Sendable {
         guard Self.version(of: data) == ExtensionSchema.version,
             let stored = try? ExtensionCoder.decode(SharedTodayState.self, from: data)
         else { return .missing }
-        if let owner = stored.ownerID, isRetired(owner) { return .state(.signedOut) }
-        // Its list could not be replaced when the encryption was reported.
-        if let account = stored.account, isWithheldUntilSignIn(account.id) { return .state(.withheld) }
+        if let owner = stored.ownerID {
+            switch retirement(of: owner) {
+            case .notRetired: break
+            case .retired, .unknown: return .state(.signedOut)
+            case .unreadable: return unverified(.signedOut)
+            }
+        }
+        if let account = stored.account {
+            switch withheldRecord(names: account.id) {
+            case false?: break
+            // Its list could not be replaced when the encryption was reported.
+            case true?: return .state(.withheld)
+            case nil: return unverified(.withheld)
+            }
+        }
         return .state(stored)
     }
 
@@ -206,7 +232,7 @@ public struct SharedContainer: Hashable, Sendable {
     /// - Returns: `true` when the file changed (the widgets should reload).
     /// - Throws: when nothing was written: the file still holds what it held.
     @discardableResult
-    public func writeState(_ state: SharedTodayState) throws -> Bool {
+    public func writeState(_ state: SharedTodayState, calendar: Calendar = .current) throws -> Bool {
         try withQueueLock {
             if let owner = state.ownerID, isRetired(owner) { throw SharedContainerError.accountSignedOut }
             if let account = state.account,
@@ -214,7 +240,7 @@ public struct SharedContainer: Hashable, Sendable {
             {
                 throw SharedContainerError.contentWithheld
             }
-            return try storeState(state)
+            return try storeState(state, calendar: calendar)
         }
     }
 
@@ -279,9 +305,10 @@ public struct SharedContainer: Hashable, Sendable {
     /// The address for sealed shares (``shareInbox()``) goes first when `state` shows an account's
     /// tasks, nobody or another withheld account: it must not come back into use when a later
     /// state is withheld without a name. If it can't be removed, the old state stays. The same goes
-    /// for the lists a widget can show (issue #128), unless `state` goes on showing their account.
+    /// for the lists a widget can show (issue #128), unless `state` goes on showing their account, and
+    /// for what interrupted writes left of them (``removeInterruptedWrites()``).
     @discardableResult
-    func storeState(_ state: SharedTodayState) throws -> Bool {
+    func storeState(_ state: SharedTodayState, calendar: Calendar = .current) throws -> Bool {
         if !state.isWithheld {
             try removeShareInbox(exceptFor: nil)
         } else if let account = state.withheldAccount {
@@ -290,8 +317,11 @@ public struct SharedContainer: Hashable, Sendable {
             try removeShareChoices(of: account.id, signedOut: false)
         }
         let stored = storedState()
-        if state.account == nil || stored?.account != state.account { try removeWidgetLists() }
-        if let stored, stored.hasSameContent(as: state) { return false }
+        if state.account == nil || stored?.account != state.account {
+            removeInterruptedWrites()
+            try removeWidgetLists()
+        }
+        if let stored, stored.hasSameContent(as: state, calendar: calendar) { return false }
         try write(ExtensionCoder.encode(state), to: stateFile)
         return true
     }
@@ -328,6 +358,9 @@ public struct SharedContainer: Hashable, Sendable {
 
     /// Persist the undo before withdrawing any completion. A failed write must leave
     /// the original action intact. An old widget may have read it before a layout move.
+    ///
+    /// What is withdrawn was read from the queue at the tap, so it was made before it, whatever the
+    /// clock said then: the times are not compared.
     public func enqueueReopening(_ reopening: WidgetCompletion.Reopening) throws {
         let command = reopening.command
         try enqueue(command)
@@ -336,7 +369,7 @@ public struct SharedContainer: Hashable, Sendable {
             for file in files(of: id) {
                 guard case let .found(original) = Self.completion(in: file, peeking: true),
                     original.accountID == command.accountID, original.source == .widget,
-                    original.action == .complete(task), original.issuedAt <= command.issuedAt
+                    original.action == .complete(task)
                 else { continue }
                 removeCommand(ifMatching: original)
             }
@@ -377,7 +410,8 @@ public struct SharedContainer: Hashable, Sendable {
     }
 
     /// The queued commands of this schema version, from every folder, oldest first (by
-    /// ``ExtensionCommand/issuedAt``, then ID): what the app takes in. Files that can never be
+    /// ``ExtensionCommand/issuedAt``, then ID; a widget's change after the one it
+    /// ``ExtensionCommand/follows``): what the app takes in. Files that can never be
     /// applied (damaged, or named after another ID) are removed on the way; files of another
     /// schema version are left for the app that understands them. A command found in two
     /// folders (a move that stopped half way) is listed once.
@@ -400,7 +434,7 @@ public struct SharedContainer: Hashable, Sendable {
                 if seen.insert(command.id).inserted { commands.append(command) }
             }
         }
-        return commands.sorted { ($0.issuedAt, $0.id) < ($1.issuedAt, $1.id) }
+        return ExtensionCommand.inOrder(commands)
     }
 
     /// What reading the widget's completions found (``queuedCompletions()``, audit R7).
@@ -450,7 +484,7 @@ public struct SharedContainer: Hashable, Sendable {
                 }
             }
         }
-        return .read(commands.sorted { ($0.issuedAt, $0.id) < ($1.issuedAt, $1.id) })
+        return .read(ExtensionCommand.inOrder(commands))
     }
 
     /// Moves the completions and reopens an earlier build queued in `queue/` to `completions/`,
@@ -657,6 +691,16 @@ public struct SharedContainer: Hashable, Sendable {
         }
     }
 
+    /// Removes `command`, which an account that is not the open one left in the queue, once that
+    /// account signed out for good. Not while the record can't say so: ``isRetired(_:)`` blocks access
+    /// then, but the account may be enrolled, and this may be all there is of what the user typed.
+    /// - Returns: whether its account signed out.
+    package func removeCommandOfSignedOutAccount(_ command: ExtensionCommand) -> Bool {
+        guard retirement(of: command.accountID) == .retired else { return false }
+        removeCommand(ifMatching: command)
+        return true
+    }
+
     // MARK: - Plain text from before the encryption (issue #81)
 
     /// What still waits for `account` in the plain queue, from every folder, oldest first. Unlike
@@ -676,7 +720,7 @@ public struct SharedContainer: Hashable, Sendable {
                 found[command.id] = command
             }
         }
-        return found.values.sorted { ($0.issuedAt, $0.id) < ($1.issuedAt, $1.id) }
+        return ExtensionCommand.inOrder(Array(found.values))
     }
 
     /// Whether `original` still waits exactly as it was read, for an account that has not signed
@@ -1083,6 +1127,25 @@ public struct SharedContainer: Hashable, Sendable {
         try FileManager.default.createDirectory(
             at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: file, options: Self.writingOptions)
+    }
+
+    /// What a process that was ended while it wrote left next to its target: a whole Today list or
+    /// share under a temporary name, which nothing reads and no sign-out would find. For a caller that
+    /// holds the queue's lock, as every writer does: no write is on its way then, and one that was
+    /// interrupted never counted as saved. Sealed shares have their own
+    /// (``removeInterruptedSeals()``).
+    func removeInterruptedWrites() {
+        for folder in [url] + queueFolders {
+            for file in Self.listing(of: folder) ?? [] {
+                // Leave unknown files alone, including data written by a later app version.
+                let name = file.lastPathComponent
+                guard name.contains(".json.sb-") || name.hasPrefix(".dat.nosync"),
+                    !file.pathExtension.isEmpty, file.pathExtension != "json",
+                    (try? file.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true
+                else { continue }
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
     }
 
     /// The `version` of a shared file, without decoding the rest; `nil` when unreadable.

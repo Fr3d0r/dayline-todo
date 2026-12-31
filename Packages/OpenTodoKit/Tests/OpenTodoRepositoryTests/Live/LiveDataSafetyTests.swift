@@ -430,6 +430,75 @@ struct LiveDataSafetyTests {
         #expect(h.server.task("zoned")?["due"] == .object(["date": .string("2026-03-11")]))
     }
 
+    @Test("Both offset limits remain schedulable in the same edit", arguments: StoreKind.allCases)
+    func offsetLimits(kind: StoreKind) async throws {
+        let h = try await pulled(kind, [task("t")]) { server in
+            reminder(server, "a", task: "t", kind: .string("relative"), offset: .number(525_600))
+            reminder(server, "b", task: "t", kind: .string("deadline"), offset: .number(-525_600))
+        }
+        let stored = try #require(try await h.task("t"))
+        var moved = stored
+        moved.due = .allDay(Self.day)
+        moved.deadline = Self.day
+        try await h.repository.perform(try #require(Command.update(stored, to: moved)))
+        let rows = try await h.store.remindersSnapshot(of: "t")
+        let anchor = try #require(Self.day.deadlineReminderAnchor(in: Fixtures.referenceCalendar))
+        #expect(rows.first { $0.id == "a" }?.fireAt == anchor.addingTimeInterval(365 * 86_400))
+        #expect(rows.first { $0.id == "b" }?.fireAt == anchor.addingTimeInterval(-365 * 86_400))
+    }
+
+    @Test(
+        "An invalid reminder offset cannot move a task or its deadline",
+        arguments: StoreKind.allCases, [525_601.0, 0.5, 1e15, 1e20])
+    func invalidOffset(kind: StoreKind, minutes: Double) async throws {
+        let h = try await pulled(kind, [task("due"), task("limit")]) { server in
+            reminder(server, "a", task: "due", kind: .string("relative"), offset: .number(minutes))
+            reminder(server, "b", task: "limit", kind: .string("deadline"), offset: .number(-minutes))
+        }
+        let due = try #require(try await h.task("due"))
+        var moved = due
+        moved.due = .allDay(Self.day)
+        try await expectRefused(try #require(Command.update(due, to: moved)), .reminderNotRecomputable, in: h)
+        let limit = try #require(try await h.task("limit"))
+        try await expectRefused(try #require(Command.setDeadline(limit, to: Self.day)), .deadlineReminder, in: h)
+        #expect(try await h.task("due") == due)
+        #expect(try await h.task("limit") == limit)
+    }
+
+    @Test("Clearing the date needs no arithmetic on an out-of-range offset", arguments: StoreKind.allCases)
+    func clearInvalidOffset(_ kind: StoreKind) async throws {
+        let h = try await pulled(kind, [task("t", due: .allDay(Self.day))]) { server in
+            reminder(
+                server, "r", task: "t", kind: .string("relative"), offset: .number(525_601),
+                fireAt: .number(1_773_400_000_000))
+        }
+        let stored = try #require(try await h.task("t"))
+        var edited = stored
+        edited.due = nil
+        try await h.repository.perform(try #require(Command.update(stored, to: edited)))
+        let row = try #require(try await h.store.remindersSnapshot(of: "t").first)
+        #expect(row.fireAt == nil)
+        #expect(try await h.task("t")?.due == nil)
+    }
+
+    @Test("An out-of-range firing time can be replaced without losing the reminder", arguments: StoreKind.allCases)
+    func invalidFiringTime(_ kind: StoreKind) async throws {
+        let h = try await pulled(kind, [task("t")]) { server in
+            reminder(server, "r", task: "t", kind: .string("relative"), offset: .number(0), fireAt: .number(1e20))
+        }
+        let task = try #require(try await h.task("t"))
+        var moved = task
+        let due = Due.floating(Self.day, hour: 10)
+        moved.due = due
+        let command = try #require(Command.update(task, to: moved))
+        _ = try await h.repository.perform(command)
+        await h.repository.flush()
+        let rows = try await h.store.remindersSnapshot(of: "t")
+        #expect(rows.map(\.id) == ["r"])
+        #expect(rows.first?.fireAt == due.reminderAnchor(in: Fixtures.referenceCalendar))
+        #expect(h.server.entity("reminder", "r")?["delivered_at"] == .null)
+    }
+
     // MARK: - Token scope
 
     @Test("A token that may not sync is insufficientScope, not unauthorized", arguments: ["insufficient_scope", "token_restricted"])

@@ -34,6 +34,38 @@ struct MacRowReveal {
     }
 }
 
+/// Return in the toolbar's search field: the keyboard goes to the results, so ⌘F, Return, ↓
+/// and Space find and complete a task. The results' list isn't on screen while the search
+/// runs, and never without a match, so the keyboard waits in the field until they are there
+/// and stays in it when nothing was found.
+struct MacSearchHandover {
+    /// The submitted query whose results are awaited.
+    private(set) var pending: String?
+
+    /// Return was pressed on `query`. Returns whether the keyboard goes to the results now.
+    mutating func submit(_ query: String, phase: SearchModel.Phase) -> Bool {
+        pending = query
+        return update(query, phase: phase, isFieldFocused: true)
+    }
+
+    /// The query, its search or the keyboard changed. Returns whether the keyboard goes to
+    /// the results now, once per Return. Typing on, or leaving the field, ends the wait: the
+    /// keyboard is never taken from where the user put it.
+    mutating func update(_ query: String, phase: SearchModel.Phase, isFieldFocused: Bool) -> Bool {
+        guard let submitted = pending else { return false }
+        guard query == submitted, isFieldFocused, phase == .searching || phase == .results else {
+            pending = nil
+            return false
+        }
+        guard phase == .results else { return false }
+        pending = nil
+        return true
+    }
+
+    /// The user asked for the field again (⌘F): the keyboard stays there.
+    mutating func end() { pending = nil }
+}
+
 /// What rows and empty states can do, supplied by the window.
 struct MacListActions {
     let toggleCompletion: (TaskItem) -> Void
@@ -80,6 +112,8 @@ struct MacTaskListColumn: View {
     /// in front of the list (``BulkSelection/menuTasks(in:isCovered:)``).
     let menuTasks: [TaskItem]
     var focus: FocusState<MacFocus?>.Binding
+    /// The Trash read its rows, or closed.
+    let onTrashLoadedChange: (Bool) -> Void
     /// The rows of Filters & Labels and the inspected task, for the Task menu (audit F-1).
     let shownTasks: MacShownTasks
     let actions: MacListActions
@@ -154,7 +188,9 @@ struct MacTaskListColumn: View {
                     FiltersAndLabelsView(
                         lists: lists, window: FiltersWindowList(selection: $selection, focus: focus, shown: shownTasks),
                         onOpen: onOpenTask)
-                case .reporting: ReportingView(lists: lists, onOpen: onOpenTask).id(lists.owner)
+                case .reporting:
+                    ReportingView(lists: lists, onOpen: onOpenTask).id(lists.owner)
+                        .focused(focus, equals: .list)
                 case .projects: projectOverview
                 case .project:
                     projectList
@@ -163,7 +199,9 @@ struct MacTaskListColumn: View {
                             if let project { quickAdd?.leaveInlineEditor(in: project.projectID) }
                         }
                 case .completed: completedList
-                case .trash: TrashScreen(lists: lists)
+                case .trash:
+                    TrashScreen(lists: lists, onLoadedChange: onTrashLoadedChange)
+                        .focused(focus, equals: .list)
                 case nil:
                     ContentUnavailableView {
                         Text("Choose a list in the sidebar", tableName: "Mac")
@@ -271,7 +309,9 @@ struct MacTaskListColumn: View {
         scaffold(phase: lists.inbox.phase) {
             EmptyState(.inbox, onAddTask: actions.newTask)
         } rows: {
-            rows(lists.inbox.tasks, context: .standard, drops: .inbox)
+            rows(
+                lists.inbox.outline(in: lists.tree).rows, of: lists.inbox.tasks, context: .standard,
+                drops: .inbox(lists.inbox.headingOrder))
         }
     }
 
@@ -521,7 +561,8 @@ struct MacTaskListColumn: View {
                             if project.isExpanded(group) {
                                 rows(project.outline(in: lists.tree).rows(of: group.section?.id), of: group.tasks,
                                      context: .project(project.projectID),
-                                     drops: .project(project.projectID, group.section?.id))
+                                     drops: .project(project.projectID, group.section?.id,
+                                                     project.headingOrders(of: group)))
                                 SectionCapture(model: project, item: group, lists: lists)
                                     .selectionDisabled()
                                     .listRowSeparator(.hidden)
@@ -862,7 +903,7 @@ struct MacTaskListColumn: View {
         case .project:
             return project?.outline(in: lists.tree).rows ?? []
         case .inbox:
-            return lists.tree.rows(lists.inbox.tasks)
+            return lists.inbox.outline(in: lists.tree).rows
         default:
             return []
         }
@@ -1011,9 +1052,9 @@ struct MacTaskListColumn: View {
         }
     }
 
-    /// The rows of `tasks`, in the list's outline of them (``outlineRows(_:)``).
-    private func rows(_ tasks: [TaskItem], context: TaskRowContext, drops: MacRowDrops = .keepsOrder) -> some View {
-        rows(outlineRows(tasks), of: tasks, context: context, drops: drops)
+    /// Flat lists, including search results even when searching from the Inbox.
+    private func rows(_ tasks: [TaskItem], context: TaskRowContext) -> some View {
+        rows(lists.tree.flatRows(tasks), of: tasks, context: context)
     }
 
     /// `outline`, the rows of `tasks` as the list shows them: Today's, Upcoming's and a project's
@@ -1034,23 +1075,12 @@ struct MacTaskListColumn: View {
         }
     }
 
-    /// The outline of `tasks` in the Inbox; flat in search results and the other lists. Today,
-    /// Upcoming and a project take their rows from the window's outline
-    /// (``TaskLists/todayOutline``, ``TaskLists/upcomingOutline(showingWaiting:)``,
-    /// ``ProjectSectionsModel/outline(in:)``).
-    private func outlineRows(_ tasks: [TaskItem]) -> [TaskTree.Row] {
-        if isSearching { return lists.tree.flatRows(tasks) }
-        switch item {
-        case .inbox: return lists.tree.rows(tasks)
-        default: return lists.tree.flatRows(tasks)
-        }
-    }
-
     private func taskRows(
         _ outline: [TaskTree.Row], tasks: [TaskItem], context: TaskRowContext, drops: MacRowDrops
     ) -> some DynamicViewContent {
         ForEach(outline) { entry in
             let task = entry.task
+            let heading = drops.heading(of: task)
             // Keep one list row per task. The ordering modifiers branch on the task's
             // permissions. Exposing those branches to List makes it build offscreen rows
             // to count them when opening a large day in Upcoming.
@@ -1075,7 +1105,7 @@ struct MacTaskListColumn: View {
                 }
                 .macOrdering(
                     task, lists: lists, dayOrder: drops.dayOrder,
-                    list: orderList(of: task, in: tasks, drops), targets: moveTargets(drops),
+                    heading: heading, targets: moveTargets(drops),
                     dragged: { lists.dragged(with: task, selection: selection, in: visibleRows) })
             }
             .tag(task.id)
@@ -1088,10 +1118,11 @@ struct MacTaskListColumn: View {
     enum MacRowDrops {
         /// Nothing: the list keeps its own order (Today, search, time sectors).
         case keepsOrder
-        /// The Inbox's manual order.
-        case inbox
-        /// One project heading, including the unsectioned group.
-        case project(ProjectID, SectionID?)
+        /// The Inbox's manual order (``InboxModel/headingOrder``).
+        case inbox(HeadingOrder)
+        /// One project heading, including the unsectioned group, with its tasks by the
+        /// heading a row moves in (``ProjectSectionsModel/headingOrders(of:)``).
+        case project(ProjectID, SectionID?, HeadingOrders)
         /// A day of Upcoming: the task takes its place in the day order and, from another
         /// day, moves to it (issue #390).
         case day(CalendarDay)
@@ -1106,25 +1137,25 @@ struct MacTaskListColumn: View {
             case .keepsOrder, .inbox, .project: nil
             }
         }
+
+        /// The rows Move Up and Move Down move `task` among: the Inbox's, or its own heading's
+        /// in a project; none where the list keeps its own order.
+        func heading(of task: TaskItem) -> HeadingOrder? {
+            switch self {
+            case let .inbox(order): order
+            case let .project(_, _, orders): orders.order(of: task)
+            case .keepsOrder, .day, .dayOrder: nil
+            }
+        }
     }
 
     private func drop(_ dropped: [TaskItem], at index: Int, in tasks: [TaskItem], _ drops: MacRowDrops) async {
         switch drops {
         case .keepsOrder: break
         case .inbox: _ = await lists.drop(dropped, at: index, in: tasks, heading: .inbox)
-        case let .project(id, section): _ = await lists.drop(dropped, at: index, in: tasks, heading: .section(id, section))
+        case let .project(id, section, _): _ = await lists.drop(dropped, at: index, in: tasks, heading: .section(id, section))
         case let .day(day): _ = await lists.dropInUpcoming(dropped, at: index, in: tasks, day: day)
         case .dayOrder: _ = await lists.dropInDay(dropped, at: index, in: tasks)
-        }
-    }
-
-    /// The rows Move Up and Move Down move `task` among: the Inbox, or the task's own
-    /// heading of the project; none where the list keeps its own order.
-    private func orderList(of task: TaskItem, in tasks: [TaskItem], _ drops: MacRowDrops) -> [TaskItem]? {
-        switch drops {
-        case .inbox: tasks
-        case .project: TaskLists.headingRows(of: task, in: tasks)
-        case .keepsOrder, .day, .dayOrder: nil
         }
     }
 
@@ -1197,7 +1228,7 @@ extension TaskReorderActions {
         case .today:
             return .day(task, lists: lists)
         case .inbox:
-            return .list(task, in: lists.inbox.tasks, lists: lists)
+            return .list(task, in: lists.inbox.headingOrder, lists: lists)
         case .project:
             return .list(task, in: TaskLists.headingRows(of: task, in: projectRows), lists: lists)
         case .upcoming:

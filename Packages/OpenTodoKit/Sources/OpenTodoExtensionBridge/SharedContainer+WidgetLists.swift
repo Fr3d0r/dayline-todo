@@ -50,12 +50,20 @@ extension SharedContainer {
         // Encoded before the lock is taken: it is held for the shortest time.
         let data = try ExtensionCoder.encode(lists)
         return try withQueueLock {
-            guard !isRetired(lists.account.id) else { throw SharedContainerError.accountSignedOut }
-            let state = storedState()
-            if state?.isWithheld == true || isWithheldUntilSignIn(lists.account.id) {
+            // Check the owner and both records under the queue lock, exactly as for a timeline.
+            // On a read error Today may already be in place and never trigger another write.
+            switch stateReadForTimeline() {
+            case .unavailable:
+                throw CocoaError(.fileReadUnknown)
+            case let .state(state) where state.account == lists.account && !state.isWithheld:
+                break
+            case let .state(state) where state.isWithheld:
                 throw SharedContainerError.contentWithheld
+            default:
+                // A withheld account can still be on record while another account owns Today.
+                if isWithheldUntilSignIn(lists.account.id) { throw SharedContainerError.contentWithheld }
+                throw SharedContainerError.accountSignedOut
             }
-            guard state?.account == lists.account else { throw SharedContainerError.accountSignedOut }
             let stored = (try? Data(contentsOf: widgetListsFile)).flatMap(Self.widgetLists)
             if let stored, stored.hasSameContent(as: lists) { return [] }
             try write(data, to: widgetListsFile)
@@ -87,12 +95,12 @@ extension SharedContainer {
 
     /// ``enqueue(_:refusesWithheld:)`` for a completion, unless one of the same row waits already: a
     /// task can be in several widgets, and one that was not drawn again yet still offers it. Looked up
-    /// and written under one lock, so two taps never both add one.
+    /// and written under one lock, so two taps never both add one. After a reopen that still waits, it
+    /// is performed after that one, also when the clock was set back (``ExtensionCommand/follows``).
     /// - Returns: whether `command` was added.
     @discardableResult
     public func enqueueCompletion(_ command: ExtensionCommand) throws -> Bool {
         guard command.id.isWellFormed else { throw SharedContainerError.malformedCommandID }
-        let data = try ExtensionCoder.encode(command)
         return try withQueueLock {
             guard !isRetired(command.accountID) else { throw SharedContainerError.accountSignedOut }
             // Not readable now: added. The app completes a task once, however often it is asked to.
@@ -100,7 +108,7 @@ extension SharedContainer {
             guard !WidgetCompletion.checked(by: waiting, of: command.accountID).contains(command.shown) else {
                 return false
             }
-            try write(data, to: file(of: command))
+            try write(ExtensionCoder.encode(command.placed(after: waiting)), to: file(of: command))
             return true
         }
     }

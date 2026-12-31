@@ -42,6 +42,15 @@ private func location(of account: AccountID? = accountA) -> LocationNotification
 
 @Suite("Accounts in notification identifiers (issue #60)")
 struct AccountNotificationIdentifierTests {
+    @Test("An unrelated location reminder cannot act on this task")
+    func locationMismatch() {
+        let request = location()
+        var payload = request.userInfo
+        #expect(LocationNotificationRequest.owner(of: request.identifier, userInfo: payload) == accountA)
+        payload["opentodo.reminderID"] = "other"
+        #expect(LocationNotificationRequest.owner(of: request.identifier, userInfo: payload) == nil)
+    }
+
     /// One notification of each kind, all about reminder "r" and task "t".
     private func identifiers(of account: AccountID?) -> [String] {
         [
@@ -234,6 +243,38 @@ struct AccountNotificationResponseTests {
                 await taps(on: handler, identifiers, naming: accountA)
                     == Array(repeating: .ignored(.otherAccount), count: 3))
         }
+        await expectUntouched(handler)
+    }
+
+    @Test("All team events preserve the whole task ID, including dots", arguments: TeamNotificationKind.allCases)
+    func dottedTask(_ kind: TeamNotificationKind) async {
+        let handler = handler(as: accountA)
+        var event = team()
+        event.kind = kind
+        event.taskID = "t.123"
+        for identifier in [event.identifier, event.localIdentifier] {
+            #expect(
+                await handler.openTeamNotification(identifier: identifier, taskID: "t.123", accountID: accountA)
+                    == .opened("t.123"))
+            #expect(
+                await handler.openTeamNotification(identifier: identifier, taskID: "t", accountID: accountA)
+                    == .ignored(.notReminder))
+        }
+    }
+
+    @Test("A matching account alone cannot redirect a tap to another task", arguments: [false, true])
+    func differentTask(legacy: Bool) async {
+        let handler = handler(as: accountA)
+        let follow = legacy ? followUp().localIdentifier : followUp().identifier
+        let event = legacy ? team().localIdentifier : team().identifier
+        #expect(await handler.openFollowUp(identifier: follow, target: ("other", accountA)) == .ignored(.notReminder))
+        #expect(
+            await handler.openTeamNotification(identifier: event, taskID: "other", accountID: accountA)
+                == .ignored(.notReminder))
+        #expect(
+            WatchReminderResponse(
+                identifier: follow, actionIdentifier: "tap", isDefaultAction: true,
+                userInfo: ["opentodo.taskID": "other", "opentodo.accountID": accountA.rawValue]) == nil)
         await expectUntouched(handler)
     }
 

@@ -1,6 +1,6 @@
 # Quick Add recognition in 1.1
 
-Refs [#42](https://github.com/OpenTodoApp/dayline-todo/issues/42). This covers what the device reads in Quick Add's line, in English and German, and the parts of keyboard use that package tests can check. How the parsers work together is in [architecture.md](architecture.md#quick-add-recognition-and-settings).
+Refs [#42](https://github.com/OpenTodoApp/dayline-todo/issues/42). This covers what the device reads in Quick Add's line, in the app's 16 languages, and the parts of keyboard use that package tests can check. How the parsers work together is in [architecture.md](architecture.md#quick-add-recognition-and-settings).
 
 Server recognition and Siri are not part of this pass. The Mac's Quick Entry panel uses the same model, so it reads lines the same way; its window was not tested. Task detail's date suggestion and the Watch's dictation share the rules for dates and times, so those changes reach them too.
 
@@ -9,11 +9,22 @@ Server recognition and Siri are not part of this pass. The Mac's Quick Entry pan
 | Words | English | German |
 | --- | --- | --- |
 | Date | `today`, `tomorrow`, `Friday`, `in 3 days`, `Dec 24` | `heute`, `morgen`, `Freitag`, `in 3 Tagen`, `24.12.` |
+| Deadline | `by Jan 21`, `deadline Friday` | `bis 21. Januar`, `Frist Freitag` |
 | Time | `3pm`, `at 9`, `15:00`, `at noon` | `15 Uhr`, `um 9`, `15:00`, `mittags` |
 | Repeat | `every Monday`, `every 2 weeks` | `jeden Montag`, `alle 2 Wochen` |
 | Priority | `p1` to `p4` | `p1` to `p4` |
 | Project | `#Home`, `#Home/Trips`, `#/Trips` | The same |
 | Label | `@Phone` | The same |
+
+Quick Add reads a deadline separately from the scheduled date. In `Send report tomorrow by Friday`, tomorrow schedules the task and Friday is its deadline. Tapping a recognised deadline opens the same picker as in task details. Choosing a day consumes the recognised deadline words, leaving the scheduled date alone. This includes the recognised day itself, so a later server answer cannot change it. If those words are the whole title they stay as plain text. Removing the deadline with × or No Deadline keeps `by Friday` in the title. The server can confirm or supply the deadline when server recognition is on.
+
+Deadlines have no time field. The device keeps the time immediately after a deadline as title text, including a part of the day such as `morning at 9` or `früh um 9`. In `Report tomorrow at 9 by Friday at 5pm`, the schedule stays at 09:00 tomorrow and `at 5pm` stays in the title. An explicit schedule from the server still takes precedence. A repeat rule still takes its own end date.
+
+## Other app languages
+
+The device also reads common expressions in the selected app language. This includes Arabic, French, Hindi, Italian, Japanese, Korean, Dutch, Polish, Brazilian Portuguese, Russian, Spanish, Turkish, Simplified Chinese and Traditional Chinese. Each Quick Add help table shows examples in that language. English and German remain available for more complex rules. The vocabulary covers today, tomorrow, the day after tomorrow, named weekdays, dates with month names, offsets in days, clock times, date-only deadlines and simple daily, weekly, monthly or weekday rules. It does not try to translate arbitrary text or detect the language of each line.
+
+Quoted words, web addresses, projects and labels keep their original spelling. The tests check the title left after removing the recognised words, including Japanese and Chinese lines without spaces. A deadline alone stays in the text on surfaces that suggest only a scheduled date, including Watch dictation, task details and Ramble. Ramble can still use the deadline to distinguish two actions. An explicit server interpretation of the same words takes precedence when server recognition is enabled.
 
 ## Fixed in this pass
 
@@ -83,7 +94,7 @@ Nothing is lost in these cases: the words stay in the title. The date can be set
 
 Other behaviour to know:
 
-- `on`, `am` and `bis` before a date, and commas around it, stay in the title: `Call Anna on Friday` is saved as "Call Anna on".
+- `on` and `am` before a date, and commas around it, stay in the title. `Call Anna on Friday` is saved as "Call Anna on". The German `bis` introduces a deadline or ends a repeat rule.
 - `früh` is read only right after a day: `morgen um 8 Uhr früh` is tomorrow at 08:00, with "früh" in the title.
 - Short weekdays are dates, as in Todoist: `Buy sun cream` is due on Sunday. × puts the word back.
 - Suggestions end at a space inside a name. The whole name is still read when typed out.

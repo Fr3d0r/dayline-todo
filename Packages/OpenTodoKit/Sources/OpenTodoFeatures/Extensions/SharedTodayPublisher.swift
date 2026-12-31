@@ -122,7 +122,9 @@ public actor SharedTodayPublisher {
             } catch {
                 return
             }
-            self.publishPending()
+            guard !Task.isCancelled else { return }
+            self.pending = nil
+            self.publish()
         }
     }
 
@@ -152,9 +154,11 @@ public actor SharedTodayPublisher {
         return publish()
     }
 
-    private func publishPending() {
-        pending = nil
-        publish()
+    /// Flushes a waiting change before the app can be suspended. A second scene transition
+    /// with nothing new to write costs no folder read.
+    public func publishPending() {
+        guard pending != nil, let latest else { return }
+        publishNow(latest)
     }
 
     @discardableResult
@@ -170,7 +174,7 @@ public actor SharedTodayPublisher {
             }
         let outcome: SharedTodayWrite
         do {
-            outcome = try container.writeState(state) ? .written : .unchanged
+            outcome = try container.writeState(state, calendar: calendar) ? .written : .unchanged
         } catch {
             // Also refused for an account that signed out: its publisher is stopped by then.
             hasFailedWrite = true
