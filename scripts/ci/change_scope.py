@@ -34,7 +34,7 @@ def ci_file(path):
                         b"scripts/ci/xcode-cloud-usage.test.mjs"))
 
 
-def bounded_focus(paths, stats):
+def bounded_focus(paths, stats, extended=False):
     """Only approved existing files, up to three suites and 100 changed lines."""
     paths = [path for path in paths if not companion_doc(path)]
     if not 1 <= len(paths) <= 6:
@@ -55,6 +55,14 @@ def bounded_focus(paths, stats):
         "SettingsTests": ["Settings/FeedbackLinks"],
         "RowActionsTests": ["RowActions/TaskRowActions"],
     }
+    if extended:
+        groups["QuickAddTests"] += ["QuickAdd/QuickAddCompletion", "QuickAdd/QuickAddSearchNames",
+                                    "QuickAdd/QuickAddTyping"]
+        groups["TaskDetailTests"] += ["TaskDetail/SubtaskSteps", "TaskDetail/TaskDetailNotes"]
+        groups["ProjectsTests"].append("Projects/ProjectsOverviewModel")
+        groups["UpcomingTests"] = ["Lists/UpcomingModel"]
+        groups["CompletedTests"] = ["Lists/CompletedModel"]
+        groups["TaskTreesTests"] = ["Lists/TaskTree"]
     # Only existing suite files with explicit iPhone and Mac selections.
     # Shared helpers and unknown test targets still need the full matrix.
     from apple_plan import UI_SUITES
@@ -70,7 +78,25 @@ def bounded_focus(paths, stats):
     return " ".join(suites) if len(suites) <= 3 else ""
 
 
-def plan(event, paths, stats=b"", draft=False, covered=False):
+def quick_targets(paths):
+    modules = set()
+    for path in paths:
+        if companion_doc(path):
+            continue
+        match = re.fullmatch(rb"Packages/OpenTodoKit/(Sources|Tests)/(OpenTodo[A-Za-z0-9]+)/.+", path)
+        if not match:
+            return ""
+        folder, name = match.groups()
+        if folder == b"Sources" and name not in (b"OpenTodoFeatures", b"OpenTodoDesignSystem",
+                                                b"OpenTodoWatchBridge", b"OpenTodoExtensionBridge"):
+            return ""
+        if folder == b"Tests" and not name.endswith(b"Tests"):
+            return ""
+        modules.add(name.decode())
+    return " ".join(sorted(modules))
+
+
+def plan(event, paths, stats=b"", draft=False, covered=False, *, extended=False):
     if event in ("schedule", "workflow_dispatch"):
         return "Full", False, "", ""
     if event == "push" and covered:
@@ -84,13 +110,8 @@ def plan(event, paths, stats=b"", draft=False, covered=False):
     if event == "main_push":
         return "Full", text, "", ""
     if event == "push" or draft:
-        for target in ("OpenTodoFeatures", "OpenTodoDesignSystem", "OpenTodoWatchBridge", "OpenTodoExtensionBridge"):
-            roots = (f"Packages/OpenTodoKit/Sources/{target}/".encode(),
-                     f"Packages/OpenTodoKit/Tests/{target}Tests/".encode())
-            if paths and all(p.startswith(roots) for p in paths):
-                return "Quick", text, target + "Tests", ""
-        return "Quick", text, "", ""
-    focus = bounded_focus(paths, stats)
+        return "Quick", text, quick_targets(paths), ""
+    focus = bounded_focus(paths, stats, extended)
     return "Focused" if focus else "Full", text, "", focus
 
 
@@ -132,11 +153,31 @@ def main():
             check_site_config(Path("wrangler.jsonc").read_text(encoding="utf-8"))
 
     route, text, suites, focus = plan(event, paths, stats, env.get("DRAFT") == "true", covered)
+    # The separately installed owner controller still computes the original
+    # selection. Never request a proof that its current version cannot publish.
+    if event == "pull_request" and route == "Full":
+        expanded = bounded_focus(paths, stats, extended=True)
+        if expanded:
+            import json
+            from internal_apple import selected
+            with open(env["GITHUB_EVENT_PATH"]) as payload:
+                if not selected(json.load(payload)):
+                    route, focus = "Focused", expanded
     if event == "main_push" and route == "Full" and paths:
         from merge_coverage import covered as merge_covered
         if merge_covered(env["BASE"], env["HEAD"]):
             route = "Verified merge"
+    proof = None
+    if event == "schedule" and env.get("GITHUB_REF") == "refs/heads/main":
+        from nightly import previous_full
+        from private_result import REPO
+        if env.get("GITHUB_REPOSITORY") == REPO:
+            proof = previous_full(env["HEAD"], int(env["GITHUB_RUN_ID"]))
+            if proof:
+                route = "Verified nightly"
     summary = f"### Test selection\n\n{route} {focus or suites}".rstrip()
+    if proof:
+        summary += f" · [previous complete run](https://github.com/{REPO}/actions/runs/{proof})"
     if event == "pull_request" and route == "Full":
         candidate = focused_suites(paths)
         if candidate:

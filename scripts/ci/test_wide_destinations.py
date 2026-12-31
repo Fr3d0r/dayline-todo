@@ -67,6 +67,7 @@ esac""" % "\n".join(cases),
             env = dict(os.environ, PATH=directory + os.pathsep + os.environ["PATH"], GROUP=group,
                        DERIVED_DATA=directory, RESULTS=directory, GITHUB_STEP_SUMMARY=str(root / "summary"),
                        DESTINATION=destination, RUNNER_NAME=runner, GITHUB_JOB=job,
+                       DAYLINE_AX5_JOB="ax5" if job else "",
                        DAYLINE_IPAD_JOB="ipad" if job else "", KEYBOARD_FAILS=str(int(keyboard_fails)))
             run = subprocess.run(["bash", "scripts/ci/run-apple-tests.sh"], env=env,
                                  capture_output=True, text=True)
@@ -200,6 +201,17 @@ esac""" % "\n".join(cases),
         self.assertIn("-only-testing:OpenTodoUITests/WideSidebarUITests", builds[0])
         self.assertIn("platform=iOS Simulator,id=owned-device", builds[0])
         self.assert_fresh_device(calls, "iPad-mini-A17-Pro")
+
+    def test_hosted_largest_text_has_exactly_one_owner(self):
+        run, builds, calls = self.run_group("largest-text", {}, job="iphone")
+        self.assertEqual((run.returncode, builds, calls), (0, [], []))
+        run, builds, calls = self.run_group("largest-text", {"largest-text": list(LARGEST_TEXT)},
+                                            job="ax5", destination="")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(len(builds), 1)
+        self.assertNotIn("simctl shutdown phone", calls)
+        self.assertIn("simctl delete owned-device", calls)
+        self.assertTrue(all("-only-testing:" + case in builds[0] for case in LARGEST_TEXT))
 
     def test_largest_text_runs_on_a_six_one_inch_iphone(self):
         run, builds, calls = self.run_group("largest-text", {"largest-text": list(LARGEST_TEXT)})

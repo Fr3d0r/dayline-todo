@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -75,6 +76,23 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(route("SettingsTests", "TaskTreesTests", "ProjectsTests", "SearchTests")[0], "Full")
         self.assertEqual(plan("pull_request", [b"Tests/OpenTodoUITests/SettingsTests.swift"])[0], "Full")
 
+    def test_public_features_require_existing_paths_and_exact_suites(self):
+        from apple_plan import selectors
+        for stem, suite in (("Lists/CompletedModel", "CompletedTests"), ("Lists/UpcomingModel", "UpcomingTests"),
+                            ("Lists/TaskTree", "TaskTreesTests"), ("QuickAdd/QuickAddCompletion", "QuickAddTests"),
+                            ("QuickAdd/QuickAddTyping", "QuickAddTests"), ("QuickAdd/QuickAddSearchNames", "QuickAddTests"),
+                            ("Projects/ProjectsOverviewModel", "ProjectsTests"),
+                            ("TaskDetail/SubtaskSteps", "TaskDetailTests"), ("TaskDetail/TaskDetailNotes", "TaskDetailTests")):
+            path = f"Packages/OpenTodoKit/Sources/OpenTodoFeatures/{stem}.swift".encode()
+            stats = b"1\t1\t" + path + b"\0"
+            self.assertEqual(plan("pull_request", [path], stats)[0], "Full")
+            self.assertEqual(plan("pull_request", [path], stats, extended=True), ("Focused", False, "", suite))
+            self.assertIn("OpenTodoUITests/" + suite, selectors("iPhone", [suite]))
+            for invalid in (b"", stats.replace(b"1", b"101", 1)):
+                self.assertEqual(plan("pull_request", [path], invalid, extended=True)[0], "Full")
+            for event in ("schedule", "main_push", "workflow_dispatch"):
+                self.assertEqual(plan(event, [path], stats, extended=True)[0], "Full")
+
     def test_broader_mapping_is_report_only(self):
         name = b"App/iOS/Search/Search.swift"
         self.assertEqual(plan("pull_request", [name], b"1\t1\t" + name + b"\0")[0], "Full")
@@ -124,7 +142,7 @@ class PlanTests(unittest.TestCase):
         for event in ("schedule", "workflow_dispatch"):
             self.assertEqual(plan(event, [b"docs/a.md"])[0], "Full")
         self.assertEqual(plan("push", [self.path], covered=True)[0], "Covered by PR")
-        self.assertEqual(plan("push", [self.path]), ("Quick", False, "OpenTodoFeaturesTests", ""))
+        self.assertEqual(plan("push", [self.path]), ("Quick", False, "OpenTodoFeatures", ""))
         self.assertEqual(plan("pull_request", [self.path], draft=True)[0], "Quick")
         self.assertEqual(plan("pull_request", [b"docs/roadmap.md"])[0], "Content")
         self.assertEqual(plan("pull_request", [b"website/changelog.html", b"scripts/release/roadmap.py"]),
@@ -141,6 +159,7 @@ class PlanTests(unittest.TestCase):
 class GitDiffTests(unittest.TestCase):
     """Run the script on real commits: renames, deletions and additions as Git reports them."""
     MODEL = "Packages/OpenTodoKit/Sources/OpenTodoFeatures/Lists/SearchModel.swift"
+    UPCOMING = "Packages/OpenTodoKit/Sources/OpenTodoFeatures/Lists/UpcomingModel.swift"
     REPEAT = "Packages/OpenTodoKit/Sources/OpenTodoFeatures/Repeat/RepeatChoices.swift"
     NEW = "Packages/OpenTodoKit/Sources/OpenTodoFeatures/When/WhenPlanner.swift"
     SUITE = "Tests/OpenTodoUITests/SearchTests.swift"
@@ -161,7 +180,7 @@ class GitDiffTests(unittest.TestCase):
         cls.git("init", "-q")
         # The script must see both sides of a move whatever Git is configured to detect.
         cls.git("config", "diff.renames", "copies")
-        for path in (cls.MODEL, cls.REPEAT, cls.SUITE, cls.OTHER, cls.VIEW, cls.GUIDE, cls.SCRIPT, "docs/b.png"):
+        for path in (cls.MODEL, cls.UPCOMING, cls.REPEAT, cls.SUITE, cls.OTHER, cls.VIEW, cls.GUIDE, cls.SCRIPT, "docs/b.png"):
             cls.write(path, "".join(f"{path} {i}\n" for i in range(40)))
         cls.base = cls.commit()
 
@@ -190,7 +209,7 @@ class GitDiffTests(unittest.TestCase):
         (self.root / target).parent.mkdir(parents=True, exist_ok=True)
         (self.root / source).replace(self.root / target)
 
-    def route(self, *changes, base=None):
+    def route(self, *changes, base=None, owner=False):
         """The route and Focused suites for `changes` committed on top of the base."""
         self.git("checkout", "-q", "-f", "--detach", self.base)
         self.git("clean", "-fdq")
@@ -199,7 +218,13 @@ class GitDiffTests(unittest.TestCase):
         head = self.commit()
         output = self.root / ".git/output"
         output.write_text("")
-        env = dict(self.env, GITHUB_EVENT_NAME="pull_request", BASE=base or self.base, HEAD=head, DRAFT="false",
+        from private_result import OWNER, REPO
+        user = dict(id=OWNER if owner else 1)
+        repo = dict(full_name=REPO)
+        event = self.root / ".git/event.json"
+        event.write_text(json.dumps(dict(repository=repo, sender=user, pull_request=dict(
+            user=user, draft=False, base=dict(ref="main", sha=base or self.base), head=dict(sha=head, repo=repo)))))
+        env = dict(self.env, GITHUB_EVENT_NAME="pull_request", GITHUB_EVENT_PATH=str(event), BASE=base or self.base, HEAD=head, DRAFT="false",
                    MAIN_PUSH="false", GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=os.devnull)
         subprocess.run([sys.executable, "-B", str(Path(__file__).resolve().with_name("change_scope.py"))],
                        cwd=self.root, env=env, check=True, capture_output=True)
@@ -207,6 +232,14 @@ class GitDiffTests(unittest.TestCase):
         self.assertEqual(values["full"], str(values["route"] == "Full").lower())
         self.assertEqual(values["code"], str(values["route"] in ("Full", "Focused")).lower())
         return values["route"], values["focus"]
+
+    def test_expanded_scope_on_public_runners_keeps_owner_controller_compatible(self):
+        def edit():
+            self.edit(self.UPCOMING)
+        self.assertEqual(self.route(edit), ("Focused", "UpcomingTests"))
+        self.assertEqual(self.route(edit, owner=True), ("Full", ""))
+        self.assertEqual(self.route(lambda: self.edit(self.MODEL), owner=True), self.FOCUSED)
+        self.assertEqual(self.route(edit, lambda: self.edit(self.SCRIPT)), ("Full", ""))
 
     def test_small_edits_with_or_without_docs_stay_focused(self):
         self.assertEqual(self.route(lambda: self.edit(self.MODEL)), self.FOCUSED)

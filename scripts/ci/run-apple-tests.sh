@@ -5,7 +5,11 @@
 # the Release build (release), which is built here because there is no Release build to reuse.
 set -euo pipefail
 # The generated private workflow pins the shared phone job byte-for-byte.
-# Only the public phone shard delegates the tablet work to a required sibling.
+# Only the public phone shard delegates device checks to required sibling jobs.
+if [[ ${DAYLINE_AX5_JOB:-} == ax5 && ${GITHUB_JOB:-} == iphone && $GROUP == largest-text ]]; then
+    echo "The separate iPhone 17e job requires all largest-text cases."
+    exit 0
+fi
 combined=true
 if [[ ${DAYLINE_IPAD_JOB:-} == ipad && ${GITHUB_JOB:-} == iphone ]]; then
     combined=false
