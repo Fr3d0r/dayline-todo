@@ -9,22 +9,57 @@ import SwiftUI
 /// Every pass works from the width it is given, in `sizeThatFits` and in
 /// `placeSubviews` alike, so a row that is measured at one width and placed at another
 /// (a list cell resizing, iPhone Duo folding) never ends up with squeezed items.
+///
+/// Measuring the items is the row's most frequent work — a live window resize re-measures
+/// every visible row on every frame — so the arrangement is measured once and kept: the
+/// cache holds it for the inputs it was worked out for (``Cache/Key``), and the placement
+/// reuses what the measurement of the same pass arranged instead of measuring every item
+/// a second time. A measurement never outlives what it measured:
+/// ``updateCache(_:subviews:)`` empties the cache when the layout or its subviews change,
+/// and `sizeThatFits` — the measurement a changed row's new size travels through — always
+/// arranges anew, so even a runtime that placed changed subviews without measuring them
+/// first could not read a stale arrangement.
 struct MetadataFlowLayout: Layout {
     var horizontalSpacing: CGFloat = 12
     var verticalSpacing: CGFloat = 4
     var stacked = false
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+
+    /// The layout or its subviews changed: what the cache holds was arranged for the old
+    /// ones. `sizeThatFits` arranges anew on its own; emptying the cache here also spares
+    /// `placeSubviews` a placement that would otherwise reuse a measurement of changed
+    /// subviews where the engine places without measuring first.
+    func updateCache(_ cache: inout Cache, subviews: Subviews) {
+        cache.key = nil
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        // Arranged anew, never read from the cache: this is the measurement a changed
+        // row's new size travels through, and it may only ever see today's subviews.
         let lines = arrange(subviews, lineWidth: proposal.width)
+        cache.key = key(for: subviews, lineWidth: proposal.width)
+        cache.lines = lines
         guard !lines.isEmpty else { return .zero }
         let width = lines.map(\.width).max() ?? 0
         let height = lines.map(\.height).reduce(0, +) + verticalSpacing * CGFloat(lines.count - 1)
         return CGSize(width: proposal.width.map { min($0, width) } ?? width, height: height)
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        let lines: [Line]
+        let key = key(for: subviews, lineWidth: bounds.width)
+        if cache.key == key {
+            lines = cache.lines
+        } else {
+            // Placed at a width nothing measured at, or after changed subviews: arrange
+            // now, and keep it for the next pass.
+            lines = arrange(subviews, lineWidth: bounds.width)
+            cache.key = key
+            cache.lines = lines
+        }
         var y = bounds.minY
-        for line in arrange(subviews, lineWidth: bounds.width) {
+        for line in lines {
             var x = bounds.minX
             for item in line.items {
                 subviews[item.index].place(
@@ -37,7 +72,29 @@ struct MetadataFlowLayout: Layout {
         }
     }
 
-    private struct Item {
+    /// Everything the arrangement reads besides the subviews' content, which
+    /// ``updateCache(_:subviews:)`` covers: a changed width, setting or item count
+    /// arranges anew on its own.
+    private func key(for subviews: Subviews, lineWidth: CGFloat?) -> Cache.Key {
+        Cache.Key(
+            lineWidth: lineWidth, stacked: stacked, horizontalSpacing: horizontalSpacing,
+            count: subviews.count)
+    }
+
+    struct Cache {
+        /// What ``lines`` were arranged for; `nil` when nothing is stored.
+        var key: Key?
+        var lines: [Line] = []
+
+        struct Key: Equatable {
+            var lineWidth: CGFloat?
+            var stacked: Bool
+            var horizontalSpacing: CGFloat
+            var count: Int
+        }
+    }
+
+    struct Item {
         var index: Int
         var proposal: ProposedViewSize
         var width: CGFloat
@@ -45,7 +102,7 @@ struct MetadataFlowLayout: Layout {
         var descent: CGFloat
     }
 
-    private struct Line {
+    struct Line {
         var items: [Item]
         var ascent: CGFloat
         var height: CGFloat
