@@ -47,7 +47,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       private: ${{ steps.route.outputs.private }}
-      route: ${{ steps.classify.outputs.route }}
+      route: ${{ steps.existing.outputs.route || steps.classify.outputs.route }}
       code: ${{ steps.classify.outputs.code }}
       full: ${{ steps.classify.outputs.full }}
       suites: ${{ steps.classify.outputs.suites }}
@@ -55,10 +55,23 @@ jobs:
       visuals: ${{ steps.snapshots.outputs.visuals }}
       watch_snapshots: ${{ steps.snapshots.outputs.watch_snapshots }}
     steps:
+      - name: Let an open pull request handle its own pushes
+        id: existing
+        if: github.event_name == 'push' && github.ref != 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          heads=$(gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" --field state=open --field base=main \
+            --field "head=$GITHUB_REPOSITORY_OWNER:$GITHUB_REF_NAME" --jq '.[].head.sha') || heads=
+          if grep -Fxq "$GITHUB_SHA" <<< "$heads"; then
+            echo "route=Covered by PR" >> "$GITHUB_OUTPUT"
+            echo "This exact push is covered by the open pull request." >> "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.existing.outputs.route == ''
         with:
           persist-credentials: false
-          fetch-depth: 0
+          fetch-depth: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 1 || 0 }}
           sparse-checkout: |
             /.github/workflows/
             /.github/dependabot.yml
@@ -92,16 +105,9 @@ jobs:
             end
           end
           RUBY
-      - name: Let an open pull request handle its own pushes
-        if: github.event_name == 'push' && github.ref != 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          count=$(gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" --field state=open --field base=main \
-            --field "head=$GITHUB_REPOSITORY_OWNER:$GITHUB_REF_NAME" --jq length) || count=0
-          if [[ "$count" -gt 0 ]]; then echo "PR_HANDLES_PUSH=yes" >> "$GITHUB_ENV"; fi
       - name: Check both sides of renames and all changed paths
         id: classify
+        if: steps.existing.outputs.route == ''
         env:
           GH_TOKEN: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && github.token || '' }}
           MAIN_PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
@@ -161,6 +167,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # Keep the test sources and .gitkeep. Only visual jobs compare reference PNGs.
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/Tests/__Snapshots__/**/*.png
+            !/Packages/OpenTodoKit/Tests/OpenTodoDesignSystemTests/__Snapshots__/**/*.png
       - run: swift --version
       - name: Install SQLite headers, Python and openssl
         run: |
@@ -240,11 +252,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # Keep the test sources and .gitkeep. Only visual jobs compare reference PNGs.
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/Tests/__Snapshots__/**/*.png
+            !/Packages/OpenTodoKit/Tests/OpenTodoDesignSystemTests/__Snapshots__/**/*.png
       - name: Build UI tests for the 6.1-inch iPhone
         run: |
           mkdir -p "$RESULTS"
-          scripts/ci/xcodebuild.sh build-for-testing -scheme OpenTodo \
-            -destination 'generic/platform=iOS Simulator' -only-testing:OpenTodoUITests \
+          # This scheme contains only the UI bundle. AX5 still exercises Debug.
+          scripts/ci/xcodebuild.sh build-for-testing -scheme OpenTodoReleaseUI -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
             -disableAutomaticPackageResolution -derivedDataPath "$DERIVED_DATA" ARCHS="$(uname -m)"
       - name: Test largest text on a fresh iPhone 17e
         timeout-minutes: 45

@@ -140,7 +140,7 @@ final class PadAppLinkUITests: XCTestCase {
         else { return }
         account.tap()
         XCTAssertTrue(
-            app.buttons["settings-close"].firstMatch.waitForExistence(timeout: 5), "Settings opens", file: file,
+            app.buttons["settings-close"].firstMatch.waitForPresence(timeout: 5), "Settings opens", file: file,
             line: line)
         let page = app.buttons["settings-page-privacy"].firstMatch
         _ = page.waitForPresence(timeout: 3)
@@ -151,7 +151,7 @@ final class PadAppLinkUITests: XCTestCase {
         guard waitForStableControl(page, "Settings lists Privacy", in: app, file: file, line: line) else { return }
         page.tap()
         XCTAssertTrue(
-            element("settings-privacy-location", in: app).waitForExistence(timeout: 5), "Privacy opens", file: file,
+            element("settings-privacy-location", in: app).waitForPresence(timeout: 5), "Privacy opens", file: file,
             line: line)
         for _ in 0..<6 {
             if target.exists && target.isHittable { break }

@@ -34,17 +34,7 @@ def ci_file(path):
                         b"scripts/ci/xcode-cloud-usage.test.mjs"))
 
 
-def bounded_focus(paths, stats, extended=False):
-    """Only approved existing files, up to three suites and 100 changed lines."""
-    paths = [path for path in paths if not companion_doc(path)]
-    if not 1 <= len(paths) <= 6:
-        return ""
-    rows = [row.split(b"\t", 2) for row in stats.split(b"\0") if row]
-    rows = [row for row in rows if not companion_doc(row[2])]
-    if [row[2] for row in rows] != paths or not all(a.isdigit() and d.isdigit() for a, d, _ in rows):
-        return ""
-    if sum(int(a) + int(d) for a, d, _ in rows) > 100:
-        return ""
+def focus_map(extended):
     groups = {
         "SearchTests": ["Search/SearchResults", "Lists/SearchModel"],
         "ProjectsTests": ["Projects/ProjectOutline", "Projects/ProjectSections"],
@@ -72,10 +62,32 @@ def bounded_focus(paths, stats, extended=False):
                    for stem in stems for root, suffix in (("Sources/OpenTodoFeatures", ""),
                                                         ("Tests/OpenTodoFeaturesTests", "Tests"))}
         by_path.update(dict.fromkeys(allowed, suite))
+    return by_path
+
+
+def focus_candidates(paths, extended=False):
+    """Reject unmapped files before Git needs any file contents in a sparse checkout."""
+    paths = [path for path in paths if not companion_doc(path)]
+    if not 1 <= len(paths) <= 6:
+        return {}
+    by_path = focus_map(extended)
     if not all(path in by_path for path in paths):
+        return {}
+    selected = {path: by_path[path] for path in paths}
+    return selected if len(set(selected.values())) <= 3 else {}
+
+
+def bounded_focus(paths, stats, extended=False):
+    selected = focus_candidates(paths, extended)
+    if not selected:
         return ""
-    suites = sorted({by_path[path] for path in paths})
-    return " ".join(suites) if len(suites) <= 3 else ""
+    rows = [row.split(b"\t", 2) for row in stats.split(b"\0") if row]
+    rows = [row for row in rows if not companion_doc(row[2])]
+    if [row[2] for row in rows] != list(selected) or not all(a.isdigit() and d.isdigit() for a, d, _ in rows):
+        return ""
+    if sum(int(a) + int(d) for a, d, _ in rows) > 100:
+        return ""
+    return " ".join(sorted(set(selected.values())))
 
 
 def quick_targets(paths):
@@ -96,11 +108,9 @@ def quick_targets(paths):
     return " ".join(sorted(modules))
 
 
-def plan(event, paths, stats=b"", draft=False, covered=False, *, extended=False):
+def plan(event, paths, stats=b"", draft=False, *, extended=False):
     if event in ("schedule", "workflow_dispatch"):
         return "Full", False, "", ""
-    if event == "push" and covered:
-        return "Covered by PR", False, "", ""
     code, text = classify(paths)
     if not code:
         return "Content", text, "", ""
@@ -133,9 +143,9 @@ def main():
 
     env = os.environ
     event = "main_push" if env.get("MAIN_PUSH") == "true" else env["GITHUB_EVENT_NAME"]
-    covered = event == "push" and env.get("PR_HANDLES_PUSH") == "yes"
+    draft = env.get("DRAFT") == "true"
     paths, stats = [], b""
-    if event in ("pull_request", "push", "main_push") and not covered:
+    if event in ("pull_request", "push", "main_push"):
         base = env["BASE"]
         sep = "..." if event == "pull_request" else ".."
         if event in ("push", "main_push") and (not base.strip("0") or subprocess.call(
@@ -147,12 +157,14 @@ def main():
         diff = ["git", "diff", "--no-renames", "-z"]
         names = subprocess.check_output(diff + ["--name-only", revision, "--"])
         paths = names.rstrip(b"\0").split(b"\0") if names else []
-        if event == "pull_request" and 1 <= sum(not companion_doc(p) for p in paths) <= 6:
-            stats = subprocess.check_output(diff + ["--diff-filter=M", "--numstat", revision, "--"])
+        if event == "pull_request" and not draft:
+            candidates = focus_candidates(paths, extended=True)
+            if candidates:
+                stats = subprocess.check_output(diff + ["--diff-filter=M", "--numstat", revision, "--", *candidates])
         if b"wrangler.jsonc" in paths:
             check_site_config(Path("wrangler.jsonc").read_text(encoding="utf-8"))
 
-    route, text, suites, focus = plan(event, paths, stats, env.get("DRAFT") == "true", covered)
+    route, text, suites, focus = plan(event, paths, stats, draft)
     # The separately installed owner controller still computes the original
     # selection. Never request a proof that its current version cannot publish.
     if event == "pull_request" and route == "Full":

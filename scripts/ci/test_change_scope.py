@@ -6,7 +6,7 @@ import sys
 import tempfile
 import unittest
 
-from change_scope import check_site_config, classify, plan
+from change_scope import check_site_config, classify, focus_candidates, plan
 
 
 class ChangeScopeTests(unittest.TestCase):
@@ -138,10 +138,14 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(plan("pull_request", paths, stats)[3], "QuickAddTests")
         self.assertEqual(plan("pull_request", paths, stats.split(b"\0", 1)[1])[0], "Full")
 
+    def test_diff_stats_only_need_mapped_sources(self):
+        self.assertEqual(list(focus_candidates([self.path, b"docs/guide.md"])), [self.path])
+        for path in (b"App/View.swift", b"Tests/__Snapshots__/screen.png", b".github/workflows/ci.yml"):
+            self.assertFalse(focus_candidates([path, self.path], extended=True))
+
     def test_events(self):
         for event in ("schedule", "workflow_dispatch"):
             self.assertEqual(plan(event, [b"docs/a.md"])[0], "Full")
-        self.assertEqual(plan("push", [self.path], covered=True)[0], "Covered by PR")
         self.assertEqual(plan("push", [self.path]), ("Quick", False, "OpenTodoFeatures", ""))
         self.assertEqual(plan("pull_request", [self.path], draft=True)[0], "Quick")
         self.assertEqual(plan("pull_request", [b"docs/roadmap.md"])[0], "Content")

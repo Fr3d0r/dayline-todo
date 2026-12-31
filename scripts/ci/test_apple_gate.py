@@ -88,6 +88,7 @@ class AppleGateTests(unittest.TestCase):
         job = workflow.split("\n  ax5:\n", 1)[1].split("\n  ipad:\n", 1)[0]
         self.assertIn("DAYLINE_AX5_JOB: ax5", workflow)
         self.assertIn("GROUP: largest-text", job)
+        self.assertIn("build-for-testing -scheme OpenTodoReleaseUI -configuration Debug", job)
         self.assertIn("run-apple-tests.sh", job)
         self.assertIn("Largest text (iPhone 17e)", PUBLIC & APPLE)
         self.assertIn("name: Largest text (iPhone 17e)", job)
