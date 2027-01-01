@@ -47,16 +47,8 @@ struct MetadataFlowLayout: Layout {
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
-        let lines: [Line]
-        let key = key(for: subviews, lineWidth: bounds.width)
-        if cache.key == key {
-            lines = cache.lines
-        } else {
-            // Placed at a width nothing measured at, or after changed subviews: arrange
-            // now, and keep it for the next pass.
-            lines = arrange(subviews, lineWidth: bounds.width)
-            cache.key = key
-            cache.lines = lines
+        let lines = cache.placement(for: key(for: subviews, lineWidth: bounds.width)) {
+            arrange(subviews, lineWidth: bounds.width)
         }
         var y = bounds.minY
         for line in lines {
@@ -86,6 +78,23 @@ struct MetadataFlowLayout: Layout {
         var key: Key?
         var lines: [Line] = []
 
+        mutating func placement(for requested: Key, arrange: () -> [Line]) -> [Line] {
+            if key == requested { return lines }
+            if var measured = key, let width = requested.lineWidth,
+                width < (measured.lineWidth ?? .infinity)
+            {
+                // Narrowing cannot join lines. If each line still fits at its original
+                // item proposals, neither the breaks nor the baseline measurements change.
+                measured.lineWidth = width
+                if measured == requested && lines.allSatisfy({ $0.fits(width, spacing: requested.horizontalSpacing) }) {
+                    return lines
+                }
+            }
+            lines = arrange()
+            key = requested
+            return lines
+        }
+
         struct Key: Equatable {
             var lineWidth: CGFloat?
             var stacked: Bool
@@ -107,6 +116,16 @@ struct MetadataFlowLayout: Layout {
         var ascent: CGFloat
         var height: CGFloat
         var width: CGFloat
+
+        func fits(_ limit: CGFloat, spacing: CGFloat) -> Bool {
+            var used: CGFloat = 0
+            for (index, item) in items.enumerated() {
+                guard let proposed = item.proposal.width else { return false }
+                used += (index == 0 ? 0 : spacing) + proposed
+                if used > limit { return false }
+            }
+            return true
+        }
     }
 
     /// The lines for `lineWidth` (`nil` or infinite: no limit), with each item's
